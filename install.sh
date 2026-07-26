@@ -371,6 +371,7 @@ https://t.me/channel_Nadia_Store
 👇
  https://www.nadiavpn.web.id/login
 " >/etc/issue.net
+  echo "clear ; menu" > ~/.profile
   systemctl daemon-reload
   systemctl enable dropbear --now >/dev/null 2>&1
   check_service dropbear

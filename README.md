@@ -17,10 +17,12 @@ Enterprise-grade SSH management system for Rocky Linux 9, RHEL, and CentOS. Desi
 ### Fast Install (Git Clone)
 
 ```bash
-git clone https://github.com/f/ssh-only
+sudo dnf update -y
+sudo dnf install git screen -y
+git clone https://github.com/nadiavpn/ssh-only
 cd ssh-only
 chmod +x install.sh
-./install.sh
+screen -S install ./install.sh
 ```
 
 ### Manual Install
@@ -30,6 +32,20 @@ Simply upload the `ssh-only` folder to your VPS, enter the directory, and run:
 ```bash
 chmod +x install.sh
 ./install.sh
+```
+
+### Kalau Disconnect
+```bash
+screen -r install
+```
+
+
+### Uninstall
+```bash
+git clone https://github.com/nadiavpn/ssh-only
+cd ssh-only
+chmod +x install.sh
+screen -S install ./install.sh
 ```
 
 ### Command Usage
