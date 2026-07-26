@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# ========================================================
+# Project: SSH-Only VPN Script by risqinf
+# Description: System Uninstaller for SSH-Only
+# License: Apache License 2.0 (see LICENSE file)
+# Repository: https://github.com/risqinf/ssh-only
+# ========================================================
+clear
+echo ""
+echo -e "\e[0;41;36m                 SSH-ONLY UNINSTALLER                       \e[0m"
+echo ""
+
+if [[ $EUID -ne 0 ]]; then
+    echo -e "\e[31mError: must be run as root.\e[0m"
+    exit 1
+fi
+
+echo -e "\e[31mWARNING: This removes ALL SSH-Only configs, accounts, and database!\e[0m"
+read -rp "Type 'yes' to proceed: " confirm
+if [[ "$confirm" != "yes" ]]; then
+    echo "Uninstallation cancelled."
+    exit 0
+fi
+
+echo "[1/8] Stopping and disabling services..."
+SERVICES=(
+    haproxy nginx dropbear ssh-ws
+    autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer
+    openvpn-server@server-tcp-1194
+)
+for svc in "${SERVICES[@]}"; do
+    systemctl stop "$svc" 2>/dev/null
+    systemctl disable "$svc" 2>/dev/null
+done
+
+echo "[2/8] Removing systemd unit files..."
+rm -f /etc/systemd/system/ssh-ws.service
+rm -f /etc/systemd/system/dropbear.service
+rm -f /etc/systemd/system/autoexpire.timer   /etc/systemd/system/autoexpire.service
+rm -f /etc/systemd/system/limit-ip-ssh.timer /etc/systemd/system/limit-ip-ssh.service
+rm -f /etc/systemd/system/backup.timer       /etc/systemd/system/backup.service
+rm -f /etc/systemd/system/fixlog.timer       /etc/systemd/system/fixlog.service
+systemctl daemon-reload
+
+echo "[3/8] Removing binaries and runtime files..."
+rm -f /usr/local/bin/ssh-ws
+rm -f /var/log/ssh-ws.log
+rm -f /etc/rsyslog.d/00-ssh-only-secure.conf
+systemctl restart rsyslog 2>/dev/null
+
+echo "[4/8] Removing management scripts and libraries..."
+rm -rf /usr/local/sbin/lib
+for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
+    add-ssh trial-ssh delete-ssh renew-ssh recovery-ssh cek-ssh config-ssh list-ssh limit-ip-ssh \
+    add-bulk xp-ssh backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
+    rm -f "/usr/local/sbin/$cmd"
+done
+
+echo "[5/8] Removing SSH system users created by the script..."
+if [[ -f /etc/ssh-only/ssh.db ]] && command -v sqlite3 >/dev/null 2>&1; then
+    mapfile -t _ssh_users < <(sqlite3 /etc/ssh-only/ssh.db \
+        "SELECT username FROM accounts WHERE protocol='ssh';" 2>/dev/null | sort -u)
+    for u in "${_ssh_users[@]}"; do
+        [[ -z "$u" ]] && continue
+        if id "$u" &>/dev/null; then
+            pkill -KILL -u "$u" 2>/dev/null
+            userdel --force "$u" >/dev/null 2>&1 && echo "  - removed user: $u"
+        fi
+    done
+fi
+
+echo "[6/8] Removing configs, database, and directories..."
+rm -rf /etc/ssh-only
+rm -f  /etc/nginx/risqinf.conf
+if [[ -f /etc/nginx/nginx.conf ]] && grep -q "risqinf.conf" /etc/nginx/nginx.conf; then
+    if [[ -f /etc/nginx/nginx.conf.rpmsave ]]; then
+        mv -f /etc/nginx/nginx.conf.rpmsave /etc/nginx/nginx.conf
+    else
+        rm -f /etc/nginx/nginx.conf
+    fi
+fi
+rm -f  /etc/haproxy/haproxy.cfg
+rm -f  /etc/haproxy/haproxy.pem
+rm -rf /root/.acme.sh 2>/dev/null
+rm -rf /etc/dropbear
+rm -rf /etc/openvpn
+rm -rf /var/www/html/risqinf
+
+echo "[7/8] Cleaning up crontab and profile..."
+for pat in xp-ssh limit-ip-ssh backup fixlog; do
+    sed -i "/ $pat/d" /etc/crontab 2>/dev/null
+done
+systemctl restart crond 2>/dev/null || true
+[[ -f /root/.profile ]] && grep -q "menu" /root/.profile && : > /root/.profile
+
+if [[ -f /swapfile ]]; then
+    read -rp "Remove /swapfile too? (y/N): " rmswap
+    if [[ "$rmswap" =~ ^[Yy]$ ]]; then
+        swapoff /swapfile 2>/dev/null
+        sed -i '/swapfile/d' /etc/fstab 2>/dev/null
+        rm -f /swapfile
+        echo "  Swap removed."
+    fi
+fi
+
+echo "[8/8] Removing firewall rules..."
+for p in 3303/tcp 109/tcp 80/tcp 443/tcp 1194/tcp; do
+    firewall-cmd --permanent --zone=public --remove-port="$p" >/dev/null 2>&1
+done
+for p in 7300/udp; do
+    firewall-cmd --permanent --zone=public --remove-port="$p" >/dev/null 2>&1
+done
+firewall-cmd --permanent --remove-masquerade >/dev/null 2>&1
+firewall-cmd --reload >/dev/null 2>&1
+
+echo ""
+echo -e "\e[0;42;30m              UNINSTALLATION COMPLETE                       \e[0m"
+echo ""
+
+INSTALLED_CMD="/usr/local/sbin/uninstall"
+[[ -f "$INSTALLED_CMD" ]] && rm -f "$INSTALLED_CMD" 2>/dev/null
+rm -f -- "$0" 2>/dev/null
+exit 0

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# ========================================================
+# Project: SSH-Only VPN Script by risqinf
+# Description: System & maintenance submenu
+# License: Apache License 2.0 (see LICENSE file)
+# Repository: https://github.com/risqinf/ssh-only
+# ========================================================
+[[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
+
+menu_system() {
+    clear
+    ui_header "SYSTEM PANEL"
+    ui_opt 1  "Change Domain / Renew SSL"
+    ui_opt 2  "Change DNS"
+    ui_opt 3  "Speedtest"
+    ui_opt 4  "Dropbear Version"
+    ui_opt 5  "Change Timezone"
+    ui_opt 6  "Service Status"
+    ui_opt 7  "Telegram Setup"
+    ui_opt 8  "Uninstall Script"
+    ui_rule
+    ui_opt 0 "Back to Main Menu"
+    ui_foot
+    read -rp " Select option : " opt
+    case "$opt" in
+        1) clear ; menu-host ;;
+        2) clear ; change-dns ;;
+        3) clear ; echo -e "YES" | speedtest ; ui_back ; menu_system ;;
+        4) clear ; menu-dropbear ;;
+        5) clear ; change-timezone ;;
+        6) clear ; status ;;
+        7) clear ; set-telegram ;;
+        8) clear ; uninstall ;;
+        0|x|X) clear ; menu ;;
+        *) err "Invalid option."; sleep 1; menu_system ;;
+    esac
+}
+
+menu_system

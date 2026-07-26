@@ -1,0 +1,22 @@
+# Databases and local configuration
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.key
+*.crt
+*.pem
+*.pass
+
+# Backups and temporary files
+*.zip
+*.tar.gz
+*.bak
+*.tmp
+.backup_work
+.restore_work
+
+# OS / Editor clutter
+.DS_Store
+*.swp
+*~
