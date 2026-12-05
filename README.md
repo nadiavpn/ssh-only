@@ -1,9 +1,8 @@
 # SSH-Only VPN & Tunneling AutoScript
 
-Enterprise-grade SSH management system for **Debian 13 (trixie)** only.
+Enterprise-grade SSH management system for **Debian 13 (trixie)** and **Ubuntu 22.04 / 24.04**.
 
-> Note: this fork targets Debian 13 exclusively. The installer aborts on any
-> other OS. RHEL/CentOS/AlmaLinux are no longer supported.
+> The installer aborts on any other OS. RHEL / CentOS / AlmaLinux are not supported.
 
 ## Features
 
@@ -93,7 +92,8 @@ Download the client binary for your users via menu -> `7`.
 
 ## Supported OS
 
-- Debian 13 (trixie) — x86_64 and aarch64 — only
+- Debian 13 (trixie) — x86_64 / aarch64
+- Ubuntu 22.04 LTS, Ubuntu 24.04 LTS — x86_64 / aarch64
 
 ## Cache & Log Cleaner
 

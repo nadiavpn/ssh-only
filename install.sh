@@ -2,12 +2,12 @@
 # ========================================================
 # Project: SSH-Only VPN Script by risqinf
 # Description: AutoScript SSH & Tunneling Management System
-# Developed for Debian 13 (trixie) only
-# Version: 2.0.0-debian13
+# Developed for Debian 13 / Ubuntu 22.04 / Ubuntu 24.04
+# Version: 2.1.0
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/risqinf/ssh-only
 # ========================================================
-AS_VERSION="2.0.0-debian13"
+AS_VERSION="2.1.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
 [[ -z "$SCRIPT_DIR" ]] && SCRIPT_DIR="$(pwd)"
 
@@ -93,10 +93,21 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
-# --- OS check: Debian 13 (trixie) only ---
+# --- OS check: Debian 13 (trixie) or Ubuntu 22.04 / 24.04 ---
 . /etc/os-release 2>/dev/null
-if [ "${ID:-}" != "debian" ] || [ "${VERSION_ID:-}" != "13" ]; then
-  echo -e "${RED}Error: this script supports Debian 13 (trixie) only.${NC}"
+OS_OK=0
+case "${ID:-}" in
+  debian)
+    [[ "${VERSION_ID:-}" == 13* ]] && OS_OK=1
+    ;;
+  ubuntu)
+    case "${VERSION_ID:-}" in
+      22.04|24.04) OS_OK=1 ;;
+    esac
+    ;;
+esac
+if [[ "$OS_OK" -ne 1 ]]; then
+  echo -e "${RED}Error: supported OS: Debian 13 (trixie) or Ubuntu 22.04 / 24.04.${NC}"
   echo -e "${YELLOW}Detected: ${PRETTY_NAME:-unknown}${NC}"
   exit 1
 fi
@@ -153,6 +164,13 @@ sleep 1
 
 print_info "Updating system repositories..."
 apt-get update -y >/dev/null 2>&1
+
+# Ubuntu needs the 'universe' component for vnstat and a few helpers.
+if [ "${ID:-}" = "ubuntu" ]; then
+  apt-get install -y software-properties-common >/dev/null 2>&1
+  add-apt-repository -y universe >/dev/null 2>&1
+  apt-get update -y >/dev/null 2>&1
+fi
 
 print_info "Installing core dependencies..."
 apt-get install -y --no-install-recommends \

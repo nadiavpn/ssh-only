@@ -2,7 +2,7 @@
 # ========================================================
 # Project: SSH-Only VPN Script by risqinf
 # Description: SSH Only Management System Main Menu
-# Developed for Debian 13 (trixie)
+# Developed for Debian 13 / Ubuntu 22.04 / 24.04
 # ========================================================
 
 [[ -f /usr/local/sbin/lib/db.sh ]] && . /usr/local/sbin/lib/db.sh && db_init 2>/dev/null
