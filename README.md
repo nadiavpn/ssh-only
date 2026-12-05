@@ -151,6 +151,27 @@ Download the client binary for your users via menu -> `7`.
 
 Not yet included (needs its own component): OHP (9080/9088).
 
+## Wild HTTP payloads (mesin WS)
+
+The default WS engine is nginx + `ssh-ws` (Go). It only accepts real
+WebSocket upgrades, so an odd payload such as `GET /cdn-cgi/trace HTTP/69`
+is rejected.
+
+The repository `risqinf/sshws` uses a pure-C `ssh-ws` that accepts **any**
+method, path and HTTP version and answers 200 OK / 101. It is glibc x86_64
+(not musl), so it runs on Debian/Ubuntu.
+
+Switch to it from the panel: `menu` -> `5` -> `15` (Mesin WS / Wild HTTP).
+
+- option 1 installs the C binary (amd64 only) and keeps the Go one as
+  `/usr/local/bin/ssh-ws.go`; if it fails to start, the Go engine is restored
+  automatically
+- option 3 sends a deliberate `HTTP/69` request to port 8888 so you can see
+  the difference
+- option 4 goes back to the Go engine
+
+This is third-party software running as root. Install it only if you trust it.
+
 ## Menu map
 
 Main menu:
@@ -187,7 +208,8 @@ System menu (`5`):
 | 12 | UDP Custom (ziVPN) |
 | 13 | Banner SSH |
 | 14 | Reinstall Script (re-run the full installer) |
-| 15 | Uninstall Script |
+| 15 | Mesin WS / Wild HTTP |
+| 16 | Uninstall Script |
 
 If a VPN client cannot connect, run `menu` -> `5` -> `7` first: that screen shows
 which service is down or which port is not listening.
