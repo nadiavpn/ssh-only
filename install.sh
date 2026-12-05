@@ -1282,11 +1282,16 @@ server {
         autoindex on;
     }
 
-    # ACME / Let's Encrypt validation. HAProxy sends
-    # /.well-known/acme-challenge/ here (its is_acme rule) and certbot --webroot
-    # writes into this directory. Without this location the challenge fell
-    # through to location / below, which had no root at all, so every
-    # validation answered 404 and no certificate could ever be issued.
+    # Static files for an HTTP-01 challenge. Note: on this stack the challenge
+    # does NOT arrive here. HAProxy owns port 80, its use_backend nginx_http
+    # rules do not take effect (verified on HAProxy 3.0.11, see the note in
+    # the http_in frontend), and Let's Encrypt validates HTTP-01 on port 80
+    # only. The certificate is therefore issued with certbot --standalone
+    # while HAProxy is stopped for a few seconds.
+    # This location is kept because it makes the challenge files reachable
+    # whenever nginx does receive them (a future routing change, or anyone
+    # testing through port 81 directly), and because location / below has no
+    # other static file handling.
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/html/nadia;
         default_type "text/plain";
@@ -1420,6 +1425,9 @@ frontend tls_in
     acl is_api        req.payload(0,1024) -m sub /api/
     # SNI routing: our own hostnames get the web/WS stack, anything else
     # (any SNI the client invents) is tunnelled to SSH.
+    # Assumed to route our own hostnames to nginx. Same caveat as http_in:
+    # with the WS engine active the TLS stream is handled by it, so treat this
+    # rule as intent, not as verified behaviour.
     acl sni_our_host  req_ssl_sni -i ${sni_main} ${sni_www}
     # Fallback sniff for clients that do not send SNI.
     acl is_http       req.payload(0,10) -m reg -i ^(GET|POST|HEAD|PUT|OPTIONS|DELETE|PATCH|TRACE|CONNECT)
