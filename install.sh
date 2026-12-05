@@ -302,7 +302,7 @@ table inet ssh_only {
     ct state invalid drop
     ip protocol icmp accept
     ip6 nexthdr icmpv6 accept
-    tcp dport { 22, 3303, 109, 80, 443, 8888, 1194 } accept
+    tcp dport { 22, 3303, 109, 80, 443, 8888, 8081, 1194 } accept
     udp dport { 53, 5300, 7300, 68 } accept
   }
   chain forward {

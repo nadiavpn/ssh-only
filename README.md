@@ -111,6 +111,34 @@ Download the client binary for your users via menu -> `7`.
 - Debian 13 (trixie) — x86_64 / aarch64
 - Ubuntu 22.04 LTS, Ubuntu 24.04 LTS — x86_64 / aarch64
 
+## REST API (ssh-ws)
+
+The SSH-WebSocket proxy ships a JSON REST API, reachable on the server IP at
+port **8081**:
+
+| Endpoint | Contents |
+|----------|----------|
+| `/api/status` | proxy status |
+| `/api/sessions` | all sessions |
+| `/api/sessions/active` | sessions active now |
+| `/api/users` | users seen |
+| `/api/stats` | totals |
+
+Example:
+
+```bash
+curl -s http://YOUR_SERVER_IP:8081/api/status | jq
+curl -s http://YOUR_SERVER_IP:8081/api/sessions/active | jq
+```
+
+Port 8081 is open in the nftables allowlist so a website/dashboard can consume
+it. `--api-port 0` in the service disables the API entirely.
+
+> **Warning:** the API has **no authentication** by default. Anyone who can reach
+> port 8081 can list usernames, client IPs and bandwidth. If you do not want it
+> public, restrict port 8081 to your dashboard IP, or put nginx with basic auth
+> in front of it (`location /api/ { auth_basic ...; proxy_pass http://127.0.0.1:8081; }`).
+
 ## Cache & Log Cleaner
 
 Runs automatically every day through `clean.timer`. To run it manually or toggle
