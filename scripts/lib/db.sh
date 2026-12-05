@@ -103,7 +103,9 @@ db_secret_in_use() {
   [[ "$c" -gt 0 ]]
 }
 
+# The numeric fields go into the SQL unquoted: refuse anything else.
 db_insert_account() {
+  [[ "$4" =~ ^[0-9]+$ && "$5" =~ ^[0-9]+$ && "$6" =~ ^[0-9]+$ ]] || return 1
   db_exec "INSERT INTO accounts(protocol,username,secret,quota_bytes,limit_ip,expired_at,status)
            VALUES ('$(sql_escape "$1")','$(sql_escape "$2")','$(sql_escape "$3")',
                    $4, $5, $6, 'active');"
@@ -133,6 +135,7 @@ db_set_status() {
 
 db_set_expired() {
   local proto="$1" user="$2" epoch="$3"
+  [[ "$epoch" =~ ^[0-9]+$ ]] || return 1
   db_exec "UPDATE accounts SET expired_at=${epoch}, status='active',
              updated_at=strftime('%s','now')
            WHERE protocol='$(sql_escape "$proto")'

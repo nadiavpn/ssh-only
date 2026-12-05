@@ -24,8 +24,10 @@ done
 
 while true; do
   read -rp "Password       : " pass
-  valid_password "$pass" && break
-  err "Password must be non-empty, no spaces/tabs/newlines/colons."
+  if ! valid_password "$pass"; then err "Password: ${PASSWORD_RULE}."; continue; fi
+  # ZiVPN logs in by password alone, so two accounts cannot share one.
+  if acc_password_taken "$pass"; then err "That password is already used by another account."; continue; fi
+  break
 done
 
 while true; do read -rp "Limit IP       : " limit_ip; valid_number "$limit_ip" && break; err "Number only."; done
@@ -35,6 +37,7 @@ if ! acc_ssh_create "$user" "$pass" "$limit_ip" "$days"; then
   err "Failed to create SSH account."; exit 1
 fi
 
+limit_ip=$(( 10#$limit_ip ))
 exp_epoch=$(db_get_field "ssh" "$user" "expired_at")
 exp_disp=$(date -d "@${exp_epoch}" +"%Y-%m-%d %H:%M:%S")
 [[ "$limit_ip" == "0" ]] && ip_disp="Unlimited" || ip_disp="$limit_ip"

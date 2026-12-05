@@ -9,31 +9,96 @@ require_root
 
 BAN="/etc/issue.net"
 BAK="/etc/issue.net.bak"
+# Dropbear 2019.78 reads the banner once, at startup, and exits when it is
+# larger than this (MAX_BANNER_SIZE, compared as 0x7d0 in the binary): a
+# bigger banner left every Dropbear/WS/TLS/SlowDNS port down.
+BANNER_MAX=2000
 
 banner_installed() { [[ -f "$BAN" ]]; }
 
 banner_backup() { [[ -f "$BAN" ]] && cp -f "$BAN" "$BAK" 2>/dev/null; }
 banner_restore() {
-  if [[ -f "$BAK" ]]; then
-    cp -f "$BAK" "$BAN"; ok "Banner dikembalikan dari cadangan."
-  else
-    warn "Tidak ada cadangan banner."
+  clear
+  ui_header "KEMBALIKAN DARI CADANGAN"
+  if [[ ! -f "$BAK" ]]; then
+    warn "Tidak ada cadangan banner."; sleep 1; return
   fi
-  sleep 1
+  # banner_set refreshes the backup from the current banner, so work on a copy.
+  local tmp; tmp=$(mktemp); cp -f "$BAK" "$tmp"
+  if banner_set "$tmp"; then ok "Banner dikembalikan dari cadangan."; fi
+  rm -f "$tmp"
+  ui_back
 }
 
+banner_size() { wc -c < "${1:-$BAN}" 2>/dev/null || echo 0; }
+banner_size_ok() {
+  local n; n=$(banner_size "$1")
+  (( n <= BANNER_MAX )) && return 0
+  err "Banner ${n} byte; Dropbear hanya menerima maksimal ${BANNER_MAX} byte"
+  err "dan tidak akan mau jalan dengan banner sebesar itu. Tidak ada yang diubah."
+  return 1
+}
+
+# Dropbear only reads the banner at startup, so applying one restarts it,
+# and a restart ends every session behind it (KillMode=control-group).
+banner_confirm() {
+  if systemctl is-active --quiet dropbear 2>/dev/null; then
+    warn "Dropbear akan di-restart untuk memuat banner: SEMUA pelanggan"
+    warn "Dropbear / WS / TLS / SlowDNS yang tersambung akan terputus."
+  fi
+  read -rp " Terapkan banner? (y/N): " c
+  [[ "$c" =~ ^[Yy]$ ]]
+}
+
+# $1: copy of the banner Dropbear was running with, put back if it does not
+# come up with the new one. Returns non-zero when Dropbear is left down.
 banner_apply() {
-  # Enable the banner on both SSH servers so every client sees it.
-  if [[ -f /etc/ssh/sshd_config ]]; then
+  local prev="${1:-}"
+  # OpenSSH reads the banner file at every login: it only needs the Banner
+  # line once, and a reload (not a restart) to pick that up.
+  if [[ -f /etc/ssh/sshd_config ]] && ! grep -qE '^Banner[[:space:]]' /etc/ssh/sshd_config; then
     cp -f /etc/ssh/sshd_config /etc/ssh/sshd_config.bak-banner 2>/dev/null
-    grep -qE '^Banner[[:space:]]' /etc/ssh/sshd_config || echo "Banner ${BAN}" >>/etc/ssh/sshd_config
-    if sshd -t >/dev/null 2>&1; then systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
-    else warn "sshd_config ditolak; banner OpenSSH tidak diubah."; fi
+    echo "Banner ${BAN}" >>/etc/ssh/sshd_config
+    if sshd -t >/dev/null 2>&1; then
+      systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null
+    else
+      cp -f /etc/ssh/sshd_config.bak-banner /etc/ssh/sshd_config
+      warn "sshd_config ditolak; banner OpenSSH tidak diubah."
+    fi
     rm -f /etc/ssh/sshd_config.bak-banner
   fi
-  if systemctl is-active --quiet dropbear 2>/dev/null; then
+  systemctl is-active --quiet dropbear 2>/dev/null || return 0
+  systemctl restart dropbear 2>/dev/null
+  sleep 2
+  systemctl is-active --quiet dropbear 2>/dev/null && return 0
+  err "Dropbear tidak mau jalan dengan banner ini."
+  if [[ -n "$prev" && -f "$prev" ]]; then
+    cp -f "$prev" "$BAN"
     systemctl restart dropbear 2>/dev/null
+    sleep 2
+    if systemctl is-active --quiet dropbear 2>/dev/null; then
+      warn "Banner sebelumnya dipulihkan; Dropbear aktif lagi."
+      return 1
+    fi
   fi
+  err "Dropbear masih mati: journalctl -u dropbear -n 20 --no-pager"
+  return 1
+}
+
+# Put the banner in $1 in place and apply it, after the size check and the
+# operator's confirmation.
+banner_set() {
+  local new="$1" prev="" rc=0
+  banner_size_ok "$new" || return 1
+  banner_confirm || { warn "Dibatalkan."; return 1; }
+  if [[ -f "$BAN" ]]; then
+    prev=$(mktemp); cp -f "$BAN" "$prev"
+    banner_backup
+  fi
+  install -m 0644 "$new" "$BAN"
+  banner_apply "$prev" || rc=1
+  [[ -n "$prev" ]] && rm -f "$prev"
+  return $rc
 }
 
 banner_show() {
@@ -48,7 +113,7 @@ banner_show() {
   fi
   ui_rule
   ui_kv "File"  "$BAN"
-  ui_kv "Ukuran" "$(wc -c < "$BAN" 2>/dev/null || echo 0) byte"
+  ui_kv "Ukuran" "$(banner_size) byte (maks ${BANNER_MAX})"
   ui_kv "Cadangan" "$([[ -f "$BAK" ]] && echo ada || echo '-')"
   ui_foot
   ui_back
@@ -58,11 +123,16 @@ banner_edit() {
   clear
   ui_header "EDIT BANNER (nano)"
   info "Menyunting ${BAN}. Simpan dengan Ctrl+O lalu Enter, keluar dengan Ctrl+X."
-  banner_backup
-  nano "$BAN" 2>/dev/null || vi "$BAN"
-  banner_apply
-  ok "Banner disimpan dan diterapkan."
-  sleep 1
+  # Edit a copy: the live file only changes once it passed the checks.
+  local tmp; tmp=$(mktemp)
+  [[ -f "$BAN" ]] && cat "$BAN" >"$tmp"
+  nano "$tmp" 2>/dev/null || vi "$tmp"
+  if [[ ! -s "$tmp" ]] || { [[ -f "$BAN" ]] && cmp -s "$tmp" "$BAN"; }; then
+    rm -f "$tmp"; info "Tidak ada perubahan."; sleep 1; return
+  fi
+  if banner_set "$tmp"; then ok "Banner disimpan dan diterapkan."; fi
+  rm -f "$tmp"
+  ui_back
 }
 
 banner_paste() {
@@ -78,22 +148,17 @@ banner_paste() {
   if [[ ! -s "$tmp" ]]; then
     rm -f "$tmp"; warn "Kosong, tidak ada yang diubah."; sleep 1; return
   fi
-  banner_backup
-  cp -f "$tmp" "$BAN"
+  if banner_set "$tmp"; then ok "Banner baru diterapkan."; fi
   rm -f "$tmp"
-  banner_apply
-  ok "Banner baru diterapkan."
-  sleep 1
+  ui_back
 }
 
 banner_reset_default() {
   clear
   ui_header "KEMBALIKAN BANNER BAWAAN"
   warn "Mengembalikan banner Nadia VPN SSH Only bawaan."
-  read -rp " Lanjut? (y/N): " c
-  [[ "$c" =~ ^[Yy]$ ]] || { warn "Dibatalkan."; sleep 1; return; }
-  banner_backup
-  cat > "$BAN" <<'ISSUE_EOF'
+  local tmp; tmp=$(mktemp)
+  cat > "$tmp" <<'ISSUE_EOF'
 <p>
 <font color="#00FF88"><b>━━━━━━━━━━━━━━━━━━━━━</b></font><br>
 <b><font color="#00FF66">🇲🇨 TERHUBUNG KE SERVER 🇲🇨</font></b><br>
@@ -118,20 +183,21 @@ banner_reset_default() {
 <small><font color="#888888"><i>Terima kasih telah berlangganan</i></font></small>
 </p>
 ISSUE_EOF
-  banner_apply
-  ok "Banner bawaan diterapkan."
-  sleep 1
+  if banner_set "$tmp"; then ok "Banner bawaan diterapkan."; fi
+  rm -f "$tmp"
+  ui_back
 }
 
 banner_status() {
   clear
   ui_header "STATUS BANNER"
   ui_kv "File banner" "$BAN" "$([[ -f "$BAN" ]] && echo "$GREEN" || echo "$RED")"
-  ui_kv "Ukuran" "$(wc -c < "$BAN" 2>/dev/null || echo 0) byte"
+  ui_kv "Ukuran" "$(banner_size) byte (maks ${BANNER_MAX})"
+  (( $(banner_size) > BANNER_MAX )) && err "Terlalu besar: Dropbear tidak akan jalan setelah restart/reboot."
   if [[ -f /etc/ssh/sshd_config ]] && grep -qE '^Banner[[:space:]]' /etc/ssh/sshd_config; then
     ok "OpenSSH memakai banner."
   else
-    warn "OpenSSH belum memakai banner (menu -> 9 untuk menerapkan)."
+    warn "OpenSSH belum memakai banner (opsi 6 untuk menerapkan)."
   fi
   if systemctl is-active --quiet dropbear 2>/dev/null; then
     ok "Dropbear memakai /etc/issue.net."
@@ -148,7 +214,7 @@ menu_banner() {
   clear
   ui_header "SSH BANNER PANEL"
   ui_kv "File" "$BAN"
-  ui_kv "Ukuran" "$(wc -c < "$BAN" 2>/dev/null || echo 0) byte"
+  ui_kv "Ukuran" "$(banner_size) byte (maks ${BANNER_MAX})"
   ui_rule
   ui_opt 1 "Lihat banner sekarang"
   ui_opt 2 "Edit banner (nano)"
@@ -171,10 +237,14 @@ menu_banner() {
     3) banner_paste ;;
     4) banner_reset_default ;;
     5) banner_restore ;;
-    6) banner_apply ; ok "Diterapkan." ; sleep 1 ;;
+    6) clear ; ui_header "TERAPKAN BANNER"
+       if banner_size_ok "$BAN" && banner_confirm; then
+         banner_apply && ok "Diterapkan."
+       fi
+       ui_back ;;
     7) banner_backup ; ok "Cadangan dibuat: $BAK" ; sleep 1 ;;
     8) banner_status ;;
-    0|x|X) clear ; menu-system ;;
+    0|x|X) clear ; menu-system ; exit 0 ;;
     *) err "Pilihan salah."; sleep 1 ;;
   esac
   menu_banner

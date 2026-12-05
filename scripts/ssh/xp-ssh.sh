@@ -17,18 +17,23 @@ mapfile -t due < <(db_query "SELECT username FROM accounts
 expired=0
 for user in "${due[@]}"; do
   [[ -z "$user" ]] && continue
-  # Claim the row before touching the Unix user: a renewal made since the
-  # SELECT moved expired_at forward, and then this changes nothing.
+  valid_username "$user" || continue
+  # Claim, kick and remove under the account lock, so a renewal cannot land
+  # between the claim and userdel (it would re-activate a row whose Unix
+  # user is about to disappear). A renewal that ran first has moved
+  # expired_at forward, and then the claim changes nothing.
+  acc_lock || continue
   claimed=$(db_query "UPDATE accounts SET status='expired', updated_at=strftime('%s','now')
                       WHERE protocol='ssh' AND username='$(sql_escape "$user")'
                         AND status='active' AND expired_at < ${now};
                       SELECT changes();")
-  [[ "$claimed" == "1" ]] || continue
+  if [[ "$claimed" != "1" ]]; then acc_unlock; continue; fi
   # Kick only this customer. Restarting Dropbear here dropped every WS/SSL
   # customer each time any single account expired.
   acc_ssh_kick "$user"
   id "$user" &>/dev/null && userdel --force "$user" >/dev/null 2>&1
   db_audit "expire" "ssh" "$user" ""
+  acc_unlock
   expired=$((expired+1))
   tg_send "<b>[ SSH EXPIRED ]</b>%0AUsername: <code>${user}</code>"
 done

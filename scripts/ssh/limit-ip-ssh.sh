@@ -60,7 +60,11 @@ done < <(ss -tnH 2>/dev/null | grep '127.0.0.1:109' \
 # Enforce per active SSH account.
 while IFS='|' read -r user limit; do
   [[ -z "$user" ]] && continue
-  [[ "$limit" -le 0 ]] && continue
+  # [[ -le ]] evaluates its operands as arithmetic, which runs a command
+  # hidden in a value such as "a[$(cmd)]": only plain numbers get there.
+  [[ "$limit" =~ ^[0-9]{1,6}$ ]] || continue
+  limit=$(( 10#$limit ))
+  (( limit > 0 )) || continue
   ips="${USER_IPS[$user]}"
   cnt=$(echo "$ips" | tr ' ' '\n' | grep -c '[^[:space:]]')
   if [[ "$cnt" -gt "$limit" ]]; then

@@ -27,6 +27,7 @@ valid_days "$days" || { err "Days must be 1-3650."; exit 1; }
 read -rp "Limit IP: " limit_ip
 valid_number "$limit_ip" || { err "Limit IP must be a number."; exit 1; }
 
+days=$(( 10#$days )); limit_ip=$(( 10#$limit_ip ))
 exp_epoch=$(( $(date +%s) + days * 86400 ))
 exp_disp=$(date -d "@${exp_epoch}" +"%Y-%m-%d %H:%M:%S")
 [[ "$limit_ip" == "0" ]] && ip_disp="Unlimited" || ip_disp="$limit_ip"

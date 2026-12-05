@@ -144,9 +144,17 @@ EOF
 sd_free_port53() {
   if svc_active systemd-resolved; then
     info "Stopping systemd-resolved so udp/53 is free for SlowDNS..."
+    # Keep the original (usually a link to resolved's stub file) once.
+    if [[ ! -e /etc/resolv.conf.ssh-only.orig && ! -L /etc/resolv.conf.ssh-only.orig ]]; then
+      cp -P /etc/resolv.conf /etc/resolv.conf.ssh-only.orig 2>/dev/null
+    fi
     systemctl disable --now systemd-resolved >/dev/null 2>&1
-    ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null
-    printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' >/etc/resolv.conf 2>/dev/null
+    # A regular file, not a link into /run/systemd/resolve: with resolved
+    # disabled that directory is empty after a reboot, and the server was
+    # left with no DNS at all (no certificate renewal, apt or Telegram).
+    rm -f /etc/resolv.conf
+    printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' >/etc/resolv.conf
+    chmod 644 /etc/resolv.conf
   fi
 }
 
@@ -195,14 +203,33 @@ sd_set_domain() {
   echo -e " ${WHITE}Current :${NC} ${GREEN}$(sd_domain | sed 's/^$/not set/')${NC}"
   ui_rule
   read -rp " NS / Zone domain : " dom
-  dom="$(echo "$dom" | tr -d ' ')"
+  dom="$(echo "$dom" | tr -d ' ')"; dom="${dom,,}"
   if [[ -z "$dom" ]]; then warn "Cancelled."; sleep 1; return; fi
-  if [[ "$dom" != *.* ]]; then err "Not a valid domain."; sleep 1; return; fi
+  # It goes unquoted into the unit's EnvironmentFile and command line.
+  if ! valid_domain "$dom"; then err "Not a valid domain: ${dom}"; sleep 2; return; fi
+  local was_active=0 bak=""
+  sd_service_active && was_active=1
+  if [[ -f "$SD_CONF" ]]; then bak="${SD_CONF}.bak"; cp -p "$SD_CONF" "$bak"; fi
   sd_write_conf "$dom"
   sd_write_unit
-  if sd_service_active; then systemctl restart slowdns; fi
+  if (( was_active )); then
+    systemctl restart slowdns
+    # Type=simple: "restart" succeeds even if dnstt exits a moment later.
+    sleep 2
+    if ! sd_service_active; then
+      err "SlowDNS did not stay up with zone ${dom}. Log:"
+      journalctl -u slowdns -n 8 --no-pager 2>/dev/null | sed 's/^/    /'
+      if [[ -n "$bak" ]]; then
+        cp -p "$bak" "$SD_CONF"
+        systemctl restart slowdns; sleep 2
+        if sd_service_active; then warn "Previous zone restored: $(sd_domain)"
+        else err "SlowDNS is still down: journalctl -u slowdns -n 20 --no-pager"; fi
+      fi
+      ui_back; return
+    fi
+  fi
   ok "Zone set to: $dom"
-  if sd_service_active; then :; else warn "Service not running; start it from the menu."; fi
+  (( was_active )) || warn "Service not running; start it from the menu."
   sleep 1
 }
 
@@ -229,8 +256,8 @@ sd_install() {
     local dom
     echo ""
     read -rp " NS / Zone domain (e.g. sd.example.com): " dom
-    dom="$(echo "$dom" | tr -d ' ')"
-    if [[ -z "$dom" || "$dom" != *.* ]]; then
+    dom="$(echo "$dom" | tr -d ' ')"; dom="${dom,,}"
+    if ! valid_domain "$dom"; then
       err "A valid zone domain is required."
       ui_back; return
     fi
@@ -241,7 +268,8 @@ sd_install() {
   sd_fw_add
   systemctl enable slowdns >/dev/null 2>&1
   systemctl restart slowdns >/dev/null 2>&1
-  sleep 1
+  # Type=simple: give dnstt a moment to fail (bad zone, port 53 taken).
+  sleep 2
 
   if sd_service_active; then
     ok "SlowDNS server is running on udp/${SD_PORT} and udp/${SD_PORT2} -> ${SD_FWD}."
@@ -360,8 +388,8 @@ menu_slowdns() {
         6) sd_reinstall ;;
         7) clear ; sd_download_client ; ui_back ;;
         8) sd_uninstall ;;
-        0|x|X) clear ; menu ;;
-        *) err "Invalid option."; sleep 1; menu_slowdns ;;
+        0|x|X) clear ; menu ; exit 0 ;;
+        *) err "Invalid option."; sleep 1 ;;
     esac
     menu_slowdns
 }

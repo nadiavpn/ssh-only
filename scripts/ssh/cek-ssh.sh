@@ -143,11 +143,13 @@ while IFS='|' read -r u limit; do
   cnt=${USER_SESS[$u]:-0}
   [[ "$cnt" -le 0 ]] && continue
   col="$GREEN"
-  if [[ "$limit" == "0" ]]; then
+  if [[ ! "$limit" =~ ^[0-9]{1,6}$ ]]; then
+    limd="?"
+  elif (( 10#$limit == 0 )); then
     limd="Unlimited"
   else
-    limd="$limit"
-    [[ "$cnt" -gt "$limit" ]] && col="$RED"
+    limd="$(( 10#$limit ))"
+    (( cnt > 10#$limit )) && col="$RED"
   fi
   printf " ${WHITE}%-14s${NC} ${col}%s / %s${NC}\n" "$u" "$cnt" "$limd"
   shown_users=$((shown_users+1))

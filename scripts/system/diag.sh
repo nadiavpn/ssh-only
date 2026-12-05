@@ -126,7 +126,8 @@ diag() {
     if [[ "$cnt" -gt 0 ]]; then
       warn "Ada aturan input nftables. Kalau koneksi putus, jalankan:"
       echo -e "        ${CYAN}nft list ruleset${NC}"
-      echo -e "        ${CYAN}nft delete table inet ssh_only${NC}"
+      echo -e "        ${CYAN}net-guard status${NC}   (aturan proyek ini: tabel ssh_only_guard)"
+      echo -e "        ${CYAN}net-guard flush${NC}    (lepas sampai boot / net-guard berikutnya)"
     else
       ok "Tidak ada filter input di nftables."
     fi

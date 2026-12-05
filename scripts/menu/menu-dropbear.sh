@@ -42,6 +42,16 @@ case $opt in
 *) err "Invalid option." ; sleep 1 ; menu ; exit ;;
 esac
 
+# The build runs while Dropbear keeps serving, but the swap stops it, and
+# that ends every session behind it (WS, TLS, SSH direct and SlowDNS all end
+# at Dropbear). Say so before anything is downloaded.
+warn "Dropbear ${DROPBEAR_VERSION} will be compiled and installed. Installing it stops"
+warn "Dropbear: EVERY connected Dropbear / WS / TLS / SlowDNS customer is disconnected."
+read -rp " Continue? (y/N): " confirm
+if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+  info "Cancelled. Dropbear was not changed."; sleep 1; menu; exit 0
+fi
+
 # Every early return goes through here and EXITS. A bare "menu" used to fall
 # through once that menu closed, into the code below with no version set,
 # which stopped Dropbear and deleted its binary and host keys.

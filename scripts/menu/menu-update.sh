@@ -30,26 +30,44 @@ repo_latest_commit() {
 # Deploy management scripts/libraries from a source directory.
 # Mirrors the logic in install.sh so both stay in sync.
 # $2 is the commit being deployed; it is what /etc/ssh-only/.commit records.
+# Returns non-zero if any file failed to install; .commit is then left alone,
+# since it would name a revision that is not (fully) deployed.
 deploy_from_dir() {
-  local srcdir="$1" sha="${2:-}"
+  local srcdir="$1" sha="${2:-}" failed=0 file name
   [[ -d "$srcdir/scripts/lib" ]] || { err "Invalid source package (no scripts/lib)."; return 1; }
 
   mkdir -p /usr/local/sbin/lib
-  install -m 0644 "$srcdir/scripts/lib/"*.sh /usr/local/sbin/lib/ 2>/dev/null
+  install -m 0644 "$srcdir/scripts/lib/"*.sh /usr/local/sbin/lib/ || failed=1
 
-  find "$srcdir/scripts" -type f -name '*.sh' ! -path '*/lib/*' | while read -r file; do
+  # Not a pipe: a "while" at the end of a pipe runs in a subshell, and its
+  # failures never reached the caller.
+  while IFS= read -r file; do
     name=$(basename "$file" .sh)
-    install -m 0755 "$file" "/usr/local/sbin/$name"
-  done
+    install -m 0755 "$file" "/usr/local/sbin/$name" || failed=1
+  done < <(find "$srcdir/scripts" -type f -name '*.sh' ! -path '*/lib/*')
 
-  [[ -f "$srcdir/scripts/menu/menu.sh" ]] && install -m 0755 "$srcdir/scripts/menu/menu.sh" /usr/local/sbin/menu
-  [[ -f "$srcdir/uninstall.sh" ]]        && install -m 0755 "$srcdir/uninstall.sh" /usr/local/sbin/uninstall
+  if [[ -f "$srcdir/scripts/menu/menu.sh" ]]; then
+    install -m 0755 "$srcdir/scripts/menu/menu.sh" /usr/local/sbin/menu || failed=1
+  fi
+  if [[ -f "$srcdir/uninstall.sh" ]]; then
+    install -m 0755 "$srcdir/uninstall.sh" /usr/local/sbin/uninstall || failed=1
+  fi
+
+  if (( failed )); then
+    err "Some files could not be installed (see above); /etc/ssh-only/.commit was not updated."
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] update to ${sha:-unknown} FAILED part-way" >> /etc/ssh-only/.update.log 2>/dev/null
+    return 1
+  fi
 
   # Record the revision that was actually deployed, not whatever GitHub's
   # tip is now: the two differ for a local checkout that is ahead, or when
   # the branch moves during the download.
-  [[ -n "$sha" ]] && echo "$sha" > /etc/ssh-only/.commit
-  echo "[$(date '+%Y-%m-%d %H:%M:%S')] updated from ${UREPO_OWNER}/${UREPO_NAME}" >> /etc/ssh-only/.update.log 2>/dev/null
+  if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "$sha" > /etc/ssh-only/.commit
+  else
+    warn "Could not tell which commit was deployed; /etc/ssh-only/.commit left unchanged."
+  fi
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] updated to ${sha:-unknown} from ${UREPO_OWNER}/${UREPO_NAME}" >> /etc/ssh-only/.update.log 2>/dev/null
   return 0
 }
 
@@ -73,19 +91,33 @@ do_update() {
     info "Using local git checkout: $srcdir"
     # Uncommitted edits would be deployed under a commit id that does not
     # contain them. They are the operator's own work, so stop rather than
-    # deploy them or silently replace them with GitHub's copy.
-    if [[ -n "$(git -C "$srcdir" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+    # deploy them or silently replace them with GitHub's copy. Untracked
+    # files count under scripts/ only: deploy_from_dir installs every .sh
+    # found there, committed or not.
+    local dirty
+    dirty=$( { git -C "$srcdir" status --porcelain --untracked-files=no
+               git -C "$srcdir" status --porcelain --untracked-files=all -- scripts uninstall.sh; } 2>/dev/null | sort -u)
+    if [[ -n "$dirty" ]]; then
       err "The checkout has uncommitted changes:"
-      git -C "$srcdir" status --short --untracked-files=no | sed 's/^/    /'
+      sed 's/^/    /' <<<"$dirty"
       info "Commit or discard them in $srcdir, then update again."
       ui_back; return 1
     fi
-    if git -C "$srcdir" pull --ff-only >/dev/null 2>&1; then
+    local pull_out
+    if pull_out=$(git -C "$srcdir" pull --ff-only 2>&1); then
       sha=$(git -C "$srcdir" rev-parse HEAD 2>/dev/null)
     else
-      warn "git pull failed (offline, or the checkout has diverged); downloading from GitHub instead."
-      warn "Commits that exist only in $srcdir are NOT deployed."
-      srcdir=""
+      # Deploying GitHub's tip instead would silently undo every commit that
+      # exists only here (and a diverged checkout has some). Stop instead.
+      err "git pull failed in $srcdir; nothing was deployed:"
+      tail -n 4 <<<"$pull_out" | sed 's/^/    /'
+      if [[ -n "$(git -C "$srcdir" rev-list -1 '@{u}..HEAD' 2>/dev/null)" ]]; then
+        info "The checkout has commits GitHub does not have (diverged)."
+        info "Push them, or rebase onto origin/${UREPO_BRANCH}, then update again."
+      else
+        info "Check the server's internet connection, then update again."
+      fi
+      ui_back; return 1
     fi
   fi
 
@@ -101,7 +133,10 @@ do_update() {
       rm -rf "$tmpdir"
       ui_back; return 1
     fi
-    tar -xzf "$tmpdir/repo.tar.gz" -C "$tmpdir" >/dev/null 2>&1
+    if ! tar -xzf "$tmpdir/repo.tar.gz" -C "$tmpdir" >/dev/null 2>&1; then
+      err "The downloaded package could not be unpacked; nothing was deployed."
+      rm -rf "$tmpdir"; ui_back; return 1
+    fi
     srcdir=$(find "$tmpdir" -mindepth 1 -maxdepth 1 -type d | head -1)
   fi
 

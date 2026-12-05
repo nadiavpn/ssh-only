@@ -27,6 +27,7 @@ read -rp "Add days: " days
 if ! valid_username "$user"; then err "Invalid username."; read -n1 -s -r -p "Press any key..."; menu; exit 1; fi
 if ! valid_days "$days"; then err "Days must be 1-3650."; read -n1 -s -r -p "Press any key..."; menu; exit 1; fi
 if ! db_account_exists "ssh" "$user"; then err "User not found."; read -n1 -s -r -p "Press any key..."; menu; exit 1; fi
+days=$(( 10#$days ))
 
 if new_epoch=$(acc_ssh_renew "$user" "$days") && [[ "$new_epoch" =~ ^[0-9]+$ ]]; then
   new_disp=$(date -d "@${new_epoch}" +"%d-%m-%Y %H:%M:%S")

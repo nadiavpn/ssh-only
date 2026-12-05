@@ -24,7 +24,9 @@ UC_PORT_DEFAULT="36712"
 # anyone could use a server that kept it. A random one is generated instead.
 uc_gen_pass() { tr -dc 'a-z0-9' </dev/urandom | head -c 10; }
 # Kept to JSON-safe characters, since passwords are written into config.json.
-uc_valid_pass() { [[ "$1" =~ ^[A-Za-z0-9._@-]{1,64}$ ]]; }
+# ZiVPN has no usernames: guessing any one entry in the list is enough to get
+# in, so manual passwords need some length, like SSH passwords (6+).
+uc_valid_pass() { [[ "$1" =~ ^[A-Za-z0-9._@-]{6,64}$ ]]; }
 
 uc_arch() {
   case "$(uname -m)" in
@@ -81,25 +83,43 @@ uc_gencert() {
   chmod 600 "$UC_KEY"; chmod 644 "$UC_CRT"
 }
 
+# Write a fresh config: uc_write_conf LISTEN [PASSWORD...]. Built by jq, so
+# no value is pasted into JSON text: SSH passwords may hold '"', '\' or ','.
+# The temp file is created 0600 (customer passwords live here) and renamed.
 uc_write_conf() {
-  local listen="$1"; shift
-  local pw=("$@") arr="" p
-  for p in "${pw[@]}"; do
-    arr="${arr}\"${p}\","
-  done
-  arr="${arr%,}"
+  local listen="$1" tmp; shift
   mkdir -p "$UC_DIR"; chmod 755 "$UC_DIR"
-  cat > "$UC_CONF" <<EOF
-{
-  "listen": ":${listen}",
-  "cert": "${UC_CRT}",
-  "key": "${UC_KEY}",
-  "obfs": "${UC_OBFS}",
-  "auth": { "mode": "passwords", "config": [${arr}] }
+  tmp=$(mktemp "${UC_CONF}.XXXXXX") || return 1
+  if jq -n --arg listen ":${listen}" --arg cert "$UC_CRT" --arg key "$UC_KEY" --arg obfs "$UC_OBFS" \
+       '{listen: $listen, cert: $cert, key: $key, obfs: $obfs,
+         auth: {mode: "passwords", config: $ARGS.positional}}' --args "$@" >"$tmp"; then
+    chmod 600 "$tmp"; mv -f "$tmp" "$UC_CONF"
+  else
+    rm -f "$tmp"; return 1
+  fi
 }
-EOF
-  # Customer passwords live here: root only.
-  chmod 600 "$UC_CONF"
+
+# Change only "listen", leaving every other key (and the password list) as is.
+uc_set_listen() {
+  local tmp; tmp=$(mktemp "${UC_CONF}.XXXXXX") || return 1
+  if jq --arg l ":$1" '.listen = $l' "$UC_CONF" >"$tmp" 2>/dev/null; then
+    chmod 600 "$tmp"; mv -f "$tmp" "$UC_CONF"
+  else
+    rm -f "$tmp"; return 1
+  fi
+}
+
+# UDP ports other services here own, which a ZiVPN range must leave alone.
+# SlowDNS: 53 (bound) and 5300 (redirected to 53 by net-guard). OpenVPN UDP:
+# whatever its server config says (25000 by default).
+uc_reserved_ports() {
+  echo "53 SlowDNS"; echo "5300 SlowDNS"
+  local f p
+  for f in /etc/openvpn/server/*.conf; do
+    [[ -f "$f" ]] && grep -qE '^proto[[:space:]]+udp' "$f" || continue
+    p=$(awk '$1=="port"{print $2; exit}' "$f")
+    [[ "$p" =~ ^[0-9]+$ ]] && echo "$p OpenVPN-UDP"
+  done
 }
 
 uc_write_unit() {
@@ -157,7 +177,8 @@ uc_install() {
     local newpw; newpw="$(uc_gen_pass)"
     uc_write_conf "$(uc_port | grep -E '^[0-9]+(-[0-9]+)?$' || echo "$UC_PORT_DEFAULT")" "$newpw"
     # Keep it as a manual password, next to the SSH accounts' ones.
-    ( umask 077; grep -vx 'zi' "$ZIVPN_EXTRA" 2>/dev/null; echo "$newpw" ) >"${ZIVPN_EXTRA}.new" &&
+    # The redirect is inside the subshell, so the file is created under umask 077.
+    ( umask 077; { grep -vx 'zi' "$ZIVPN_EXTRA" 2>/dev/null; echo "$newpw"; } >"${ZIVPN_EXTRA}.new" ) &&
       mv -f "${ZIVPN_EXTRA}.new" "$ZIVPN_EXTRA"
     ok "Password manual UDP Custom: ${newpw}"
   fi
@@ -171,7 +192,7 @@ uc_install() {
   systemctl restart zivpn >/dev/null 2>&1
   sleep 1
   if uc_active; then
-    ok "UDP Custom aktif di udp/:${UC_PORT_DEFAULT}."
+    ok "UDP Custom aktif di udp/:$(uc_port)."
     warn "Port udp/53, 5300 (SlowDNS) dan 7300 (BadVPN) sudah dipakai layanan lain."
     info "Kalau bentrok, ubah rentang di menu -> 4 (Set port / range)."
     if ! systemctl is-enabled zivpn >/dev/null 2>&1; then
@@ -187,25 +208,58 @@ uc_install() {
 uc_set_port() {
   clear
   ui_header "SET PORT / RANGE UDP CUSTOM"
+  if [[ ! -f "$UC_CONF" ]]; then
+    warn "UDP Custom belum terpasang (opsi 1)."; ui_back; return
+  fi
   ui_kv "Sekarang" "$(uc_port | sed 's/^$/belum diset/')"
-  echo -e " ${WHITE}Contoh: 1-65535, 36712, 20000-30000${NC}"
-  echo -e " ${YELLOW}Hindari udp/53, 5300 (SlowDNS) dan 7300 (BadVPN).${NC}"
+  echo -e " ${WHITE}Contoh: 36712 atau 6000-19999${NC}"
+  echo -e " ${YELLOW}Tidak boleh memakai udp/53, 5300 (SlowDNS) atau port UDP OpenVPN.${NC}"
   ui_rule
   read -rp " Port / range : " listen
-  if [[ ! "$listen" =~ ^[0-9]+(-[0-9]+)?$ ]]; then
-    err "Format salah. Contoh: 36712 atau 20000-30000."; sleep 1; return
+  listen="${listen// /}"
+  [[ -z "$listen" ]] && { warn "Dibatalkan."; sleep 1; return; }
+  if [[ ! "$listen" =~ ^[0-9]{1,5}(-[0-9]{1,5})?$ ]]; then
+    err "Format salah. Contoh: 36712 atau 6000-19999."; sleep 2; return
   fi
-  # A range over udp/53 or 5300 takes SlowDNS's ports away.
-  local lo="${listen%-*}" hi="${listen#*-}" p
-  for p in 53 5300; do
+  # Base 10 explicitly: "08000" is not octal.
+  local lo=$((10#${listen%-*})) hi=$((10#${listen#*-})) p name
+  if (( lo < 1 || hi > 65535 || lo > hi )); then
+    err "Port harus 1-65535, dan awal rentang <= akhir."; sleep 2; return
+  fi
+  if (( lo == hi )); then listen="$lo"; else listen="${lo}-${hi}"; fi
+  # A range over another service's port takes it away from that service.
+  while read -r p name; do
     if (( lo <= p && p <= hi )); then
-      err "Rentang ${listen} memakai udp/${p} (SlowDNS). Pilih rentang lain."; sleep 2; return
+      err "Rentang ${listen} memakai udp/${p} (${name}). Pilih rentang lain."; sleep 2; return
     fi
-  done
-  local pw; IFS=',' read -r -a pw <<< "$(uc_passwords)"
-  [[ ${#pw[@]} -eq 0 ]] && pw=("$(uc_gen_pass)")
-  uc_write_conf "$listen" "${pw[@]}"
-  uc_active && systemctl restart zivpn
+  done < <(uc_reserved_ports)
+  if uc_active; then
+    warn "zivpn di-restart: pelanggan UDP Custom yang tersambung terputus sebentar."
+    read -rp " Lanjut? (y/N): " c
+    [[ "$c" =~ ^[Yy]$ ]] || { warn "Dibatalkan."; sleep 1; return; }
+  fi
+  # Keep the working config, to put back if zivpn does not start on the new port.
+  local bak; bak=$(mktemp "${UC_CONF}.bak.XXXXXX") || return
+  cp -p "$UC_CONF" "$bak"
+  if ! uc_set_listen "$listen"; then
+    rm -f "$bak"
+    err "${UC_CONF} tidak bisa dibaca (JSON rusak?). Tidak ada yang diubah."; ui_back; return
+  fi
+  if uc_active; then
+    systemctl restart zivpn >/dev/null 2>&1
+    sleep 2
+    if ! uc_active; then
+      err "zivpn tidak mau jalan di :${listen}. Log:"
+      journalctl -u zivpn -n 8 --no-pager 2>/dev/null | sed 's/^/    /'
+      mv -f "$bak" "$UC_CONF"
+      systemctl restart zivpn >/dev/null 2>&1
+      sleep 2
+      if uc_active; then warn "Port lama dipulihkan: :$(uc_port)."
+      else err "zivpn masih mati: journalctl -u zivpn -n 20 --no-pager"; fi
+      ui_back; return
+    fi
+  fi
+  rm -f "$bak"
   ok "Port diset ke :${listen}"
   sleep 1
 }
@@ -222,20 +276,24 @@ uc_set_pass() {
   ui_kv "Manual"    "$(uc_extra_list | sed 's/^$/(kosong)/')"
   ui_rule
   echo -e " ${WHITE}Password tambahan di luar akun SSH. Pisah dengan koma.${NC}"
-  echo -e " ${WHITE}Huruf, angka dan . _ @ - saja. Ketik - untuk mengosongkan.${NC}"
+  echo -e " ${WHITE}6-64 huruf, angka dan . _ @ - saja. Ketik - untuk mengosongkan.${NC}"
   ui_rule
   read -rp " Password : " inp
   inp="${inp// /}"
   [[ -z "$inp" ]] && { warn "Dibatalkan."; sleep 1; return; }
   local pw=() x
+  db_init >/dev/null 2>&1
   if [[ "$inp" != "-" ]]; then
     IFS=',' read -r -a pw <<< "$inp"
     for x in "${pw[@]}"; do
-      uc_valid_pass "$x" || { err "Password tidak valid: ${x}"; sleep 2; return; }
-      [[ "$x" == "zi" ]] && { err "\"zi\" adalah password bawaan aplikasi; pakai yang lain."; sleep 2; return; }
+      uc_valid_pass "$x" || { err "Password tidak valid (6-64 karakter): ${x}"; sleep 2; return; }
+      # Same as an SSH account's: deleting or expiring that account would
+      # then leave its password working in ZiVPN.
+      db_secret_in_use "$x" && { err "Password ${x} sudah dipakai akun SSH; pakai yang lain."; sleep 2; return; }
     done
   fi
-  ( umask 077; [[ ${#pw[@]} -gt 0 ]] && printf '%s\n' "${pw[@]}"; true ) >"$ZIVPN_EXTRA"
+  # The redirect is inside the subshell, so a new file is created under umask 077.
+  ( umask 077; { [[ ${#pw[@]} -gt 0 ]] && printf '%s\n' "${pw[@]}"; true; } >"$ZIVPN_EXTRA" )
   db_init >/dev/null 2>&1
   if zivpn_sync; then ok "Password manual diperbarui (${#pw[@]} entri)."; else err "Gagal menulis ${UC_CONF}."; fi
   sleep 1
@@ -341,7 +399,7 @@ menu_udpcustom() {
     5) uc_set_pass ;;
     6) uc_install force ;;
     7) uc_uninstall ;;
-    0|x|X) clear ; menu ;;
+    0|x|X) clear ; menu ; exit 0 ;;
     *) err "Pilihan salah."; sleep 1 ;;
   esac
   menu_udpcustom

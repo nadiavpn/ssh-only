@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
 # ========================================================
 # Project: Nadia VPN SSH Only
-# Description: Encrypted backup (SQLite DB + config) sent to Telegram
+# Description: Encrypted backup (SQLite DB + config), kept on this server
+#              and sent to Telegram
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 . /usr/local/sbin/lib/common.sh
 
 require_root
+
+# Every run keeps its archive here (the newest $KEEP), whether or not
+# Telegram is configured: before, a server without Telegram had no backup at
+# all while the hourly timer still reported success.
+BACKUP_DIR="/root/ssh-only-backups"
+KEEP=48
+
 domain=$(get_domain)
-ipsaya=$(curl -s http://checkip.amazonaws.com 2>/dev/null)
 ts=$(date +"%d-%m-%Y")
 tm=$(date +"%H-%M-%S")
 code=$(openssl rand -hex 4)
-zip_file="/root/backup-${ts}-${tm}-${code}.zip"
-work="/root/.backup_work"
+zip_file="${BACKUP_DIR}/backup-${ts}-${tm}-${code}.zip"
 
+umask 077
 pass_file="${AS_ETC}/backup.pass"
 if [[ -s "$pass_file" ]]; then
   PASSWORD=$(cat "$pass_file")
@@ -24,31 +31,43 @@ else
   printf '%s' "$PASSWORD" > "$pass_file"; chmod 600 "$pass_file"
 fi
 
-botToken=$(cat "$AS_BOTKEY" 2>/dev/null)
-chatId=$(cat "$AS_CHATID" 2>/dev/null)
-if [[ -z "$botToken" || -z "$chatId" ]]; then
-  # Not an error: the hourly timer runs whether or not Telegram is set up,
-  # and exiting 1 marked backup.service failed every hour.
-  info "Telegram not configured (System -> Telegram Setup); backup skipped."; exit 0
-fi
+command -v zip >/dev/null 2>&1 || apt-get install -y zip >/dev/null 2>&1
+mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
+work=$(mktemp -d /root/.backup_work.XXXXXX) || { err "Cannot create a work directory."; exit 1; }
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/etc"
 
 info "Preparing backup..."
-rm -rf "$work"; mkdir -p "$work/etc"
-
-sqlite3 "$AS_DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1
-cp -f "$AS_DB" "$work/etc/" 2>/dev/null
+# .backup takes a consistent copy of the live database, WAL included; a cp
+# of the file could catch it in the middle of a write.
+if ! sqlite3 -cmd ".timeout 8000" "$AS_DB" ".backup '${work}/etc/ssh.db'" 2>/dev/null; then
+  err "Could not copy the account database."; exit 1
+fi
 cp -f "$AS_DOMAIN_FILE" "$work/etc/" 2>/dev/null
 cp -f "$AS_BOTKEY" "$AS_CHATID" "$work/etc/" 2>/dev/null
 # /etc/passwd, shadow and group are deliberately left out: they carried
 # root's password hash to Telegram every hour, and restoring them broke
 # system users. restore rebuilds customer accounts from the database.
 
-apt-get install -y zip >/dev/null 2>&1
-( cd "$work" && zip -rqP "$PASSWORD" "$zip_file" . )
-rm -rf "$work"
+# zip cannot read the password from stdin or a file (-e asks on the
+# terminal), so -P shows it on zip's command line while the archive is made.
+if ! ( cd "$work" && zip -rqP "$PASSWORD" "$zip_file" . ) || [[ ! -s "$zip_file" ]]; then
+  rm -f "$zip_file"; err "Failed to create backup archive."; exit 1
+fi
+chmod 600 "$zip_file"
+find "$BACKUP_DIR" -maxdepth 1 -type f -name 'backup-*.zip' -printf '%T@ %p\n' \
+  | sort -rn | tail -n +$(( KEEP + 1 )) | cut -d' ' -f2- | xargs -r -d '\n' rm -f --
+ok "Backup saved: ${zip_file}"
 
-if [[ ! -f "$zip_file" ]]; then err "Failed to create backup archive."; exit 1; fi
+botToken=$(cat "$AS_BOTKEY" 2>/dev/null)
+chatId=$(cat "$AS_CHATID" 2>/dev/null)
+if [[ -z "$botToken" || -z "$chatId" ]]; then
+  # Not an error: the hourly timer runs whether or not Telegram is set up.
+  info "Telegram not configured (System -> Telegram Setup); backup kept on this server only."
+  exit 0
+fi
 
+ipsaya=$(curl -s --max-time 10 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]')
 caption="[OK] Backup Nadia VPN SSH Only
 File   : $(basename "$zip_file")
 Domain : ${domain}
@@ -58,15 +77,19 @@ Code   : ${code}
 Pass   : ${PASSWORD}"
 
 info "Sending backup to Telegram..."
-resp=$(curl -s -F "chat_id=${chatId}" -F "caption=${caption}" \
-            -F "document=@${zip_file}" \
-            "https://api.telegram.org/bot${botToken}/sendDocument")
+# Token and caption (which holds the password) go to curl on stdin, not on
+# its command line, where any local process could read them.
+resp=$( {
+  printf 'url = %s\n' "$(curl_cfg_quote "https://api.telegram.org/bot${botToken}/sendDocument")"
+  printf 'form-string = %s\n' "$(curl_cfg_quote "chat_id=${chatId}")"
+  printf 'form-string = %s\n' "$(curl_cfg_quote "caption=${caption}")"
+} | curl -s --max-time 120 --config - -F "document=@${zip_file}" 2>/dev/null )
 
-if echo "$resp" | grep -q '"ok":true'; then
+if [[ "$resp" == *'"ok":true'* ]]; then
   ok "Backup sent to Telegram."
 else
-  warn "Backup created but Telegram send failed."
+  # Fail the run so the timer shows it; the archive above is kept.
+  err "Telegram send failed; the backup is kept in ${BACKUP_DIR}."
+  exit 1
 fi
-
-rm -f "$zip_file"
 ok "Backup complete."

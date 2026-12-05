@@ -130,13 +130,16 @@ get_public_ip() {
 valid_username() { [[ "$1" =~ ^[a-zA-Z0-9_]{3,32}$ ]]; }
 valid_prefix()   { [[ "$1" =~ ^[a-zA-Z0-9_]{1,16}$ ]]; }
 valid_number()   { [[ "$1" =~ ^[0-9]+$ ]]; }
-valid_days()     { [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 3650 )); }
-valid_duration() { [[ "$1" =~ ^[0-9]+[mhd]$ ]]; }
-valid_password() {
-  [[ -n "$1" ]] || return 1
-  [[ "$1" == *[$'\n\r\t :']* ]] && return 1
-  return 0
-}
+# 10#: a leading zero must not make bash read the value as octal ("010" was
+# 8 days, "08" was an error).
+valid_days()     { [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 3650 )); }
+valid_duration() { [[ "$1" =~ ^[0-9]{1,6}[mhd]$ ]] && (( 10#${1%?} > 0 )); }
+# Rule for a NEW password (create, trial, bulk). ZiVPN logs in with the
+# password alone, so a short one is a guess away from the whole UDP service;
+# the character set also keeps it safe in chpasswd, JSON, HTML and URLs.
+# Secrets already stored in the database are not re-checked against it.
+valid_password() { [[ "$1" =~ ^[A-Za-z0-9._-]{6,64}$ ]]; }
+export PASSWORD_RULE="6-64 characters: letters, numbers, . _ -"
 valid_domain()   { [[ "$1" =~ ^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]; }
 
 gen_pass() { tr -dc 'A-Za-z0-9' </dev/urandom | head -c "${1:-10}"; }
@@ -158,10 +161,11 @@ ensure_nologin_shell() {
 
 duration_to_seconds() {
   local v="${1%?}" u="${1: -1}"
+  [[ "$v" =~ ^[0-9]+$ ]] || { echo 0; return; }
   case "$u" in
-    m) echo $(( v * 60 ));;
-    h) echo $(( v * 3600 ));;
-    d) echo $(( v * 86400 ));;
+    m) echo $(( 10#$v * 60 ));;
+    h) echo $(( 10#$v * 3600 ));;
+    d) echo $(( 10#$v * 86400 ));;
     *) echo 0;;
   esac
 }
@@ -169,6 +173,19 @@ duration_to_seconds() {
 # --- Telegram ---
 tg_is_configured() {
   [[ -s "$AS_BOTKEY" && -s "$AS_CHATID" ]]
+}
+
+# Quote a value for a curl config file (curl --config -), so that tokens,
+# passwords and message text go to curl on stdin instead of its command
+# line, where any local process can read them in /proc.
+curl_cfg_quote() {
+  local s="$1"
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  printf '"%s"' "$s"
 }
 
 html_escape() {
@@ -184,12 +201,13 @@ _tg_raw() {
   token=$(cat "$AS_BOTKEY" 2>/dev/null)
   chat=$(cat "$AS_CHATID" 2>/dev/null)
   [[ -z "$token" || -z "$chat" ]] && return 1
-  local args=(-s --max-time 25 -X POST
-    "https://api.telegram.org/bot${token}/sendMessage"
-    -d chat_id="${chat}" -d disable_web_page_preview="true")
-  [[ -n "$mode" ]] && args+=(-d parse_mode="$mode")
-  args+=(--data-urlencode "text=${body}")
-  curl "${args[@]}" 2>/dev/null
+  {
+    printf 'url = %s\n' "$(curl_cfg_quote "https://api.telegram.org/bot${token}/sendMessage")"
+    printf 'data = %s\n' "$(curl_cfg_quote "chat_id=${chat}")"
+    printf 'data = "disable_web_page_preview=true"\n'
+    [[ -n "$mode" ]] && printf 'data = %s\n' "$(curl_cfg_quote "parse_mode=${mode}")"
+    printf 'data-urlencode = %s\n' "$(curl_cfg_quote "text=${body}")"
+  } | curl -s --max-time 25 -X POST --config - 2>/dev/null
 }
 
 _tg_retry_after() {
