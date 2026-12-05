@@ -16,11 +16,12 @@ menu_system() {
     ui_opt 4  "Dropbear Version"
     ui_opt 5  "Change Timezone"
     ui_opt 6  "Service Status"
-    ui_opt 7  "Telegram Setup"
-    ui_opt 8  "SlowDNS (SSH over DNS)"
-    ui_opt 9  "Cache / Log Cleaner"
-    ui_opt 10 "Update Script"
-    ui_opt 11 "Uninstall Script"
+    ui_opt 7  "Diagnosa Koneksi"
+    ui_opt 8  "Telegram Setup"
+    ui_opt 9  "SlowDNS (SSH over DNS)"
+    ui_opt 10 "Cache / Log Cleaner"
+    ui_opt 11 "Update Script"
+    ui_opt 12 "Uninstall Script"
     ui_rule
     ui_opt 0 "Back to Main Menu"
     ui_foot
@@ -32,11 +33,12 @@ menu_system() {
         4) clear ; menu-dropbear ;;
         5) clear ; change-timezone ;;
         6) clear ; status ;;
-        7) clear ; set-telegram ;;
-        8) clear ; menu-slowdns ;;
-        9) clear ; clean ;;
-        10) clear ; menu-update ;;
-        11) clear ; uninstall ;;
+        7) clear ; diag ;;
+        8) clear ; set-telegram ;;
+        9) clear ; menu-slowdns ;;
+        10) clear ; clean ;;
+        11) clear ; menu-update ;;
+        12) clear ; uninstall ;;
         0|x|X) clear ; menu ;;
         *) err "Invalid option."; sleep 1; menu_system ;;
     esac

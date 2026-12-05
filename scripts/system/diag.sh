@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# ========================================================
+# Project: Nadia VPN SSH Only
+# Description: Quick connection diagnosis (ports, services, routes)
+# License: Apache License 2.0 (see LICENSE file)
+# ========================================================
+[[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
+
+check_unit() {
+  local u="$1" label="$2" st
+  st=$(systemctl is-active "$u" 2>/dev/null || echo "n/a")
+  if [[ "$st" == "active" ]]; then
+    printf " ${WHITE}%-18s${NC} ${GREEN}[ ON ]${NC} %s\n" "$label" "$u"
+  else
+    printf " ${WHITE}%-18s${NC} ${RED}[ OFF ]${NC} %s\n" "$label" "$u"
+  fi
+}
+
+check_port() {
+  local proto="$1" port="$2" label="$3"
+  if ss -tulnH 2>/dev/null | grep -qE "^${proto}.*[:.]${port} "; then
+    printf " ${WHITE}%-18s${NC} ${GREEN}[ LISTEN ]${NC} %s/%s\n" "$label" "$proto" "$port"
+  else
+    printf " ${WHITE}%-18s${NC} ${RED}[ CLOSED ]${NC} %s/%s\n" "$label" "$proto" "$port"
+  fi
+}
+
+diag() {
+  clear
+  ui_header "DIAGNOSA KONEKSI"
+
+  ui_label "IDENTITAS"
+  ui_kv "Host"    "$(hostname)"
+  ui_kv "Domain"  "$(get_domain)"
+  ui_kv "IP lokal" "$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' | head -1)"
+  ui_kv "IP publik" "$(curl -s --max-time 5 ifconfig.me 2>/dev/null || echo '-')"
+  ui_rule
+
+  ui_label "LAYANAN"
+  check_unit ssh ssh
+  check_unit sshd "OpenSSH(alt)"
+  check_unit dropbear Dropbear
+  check_unit ssh-ws "SSH-WebSocket"
+  check_unit nginx Nginx
+  check_unit haproxy HAProxy
+  check_unit slowdns SlowDNS
+  check_unit openvpn-server@server-tcp-1194 OpenVPN
+  ui_rule
+
+  ui_label "PORT MENDENGAR"
+  check_port tcp 22 OpenSSH
+  check_port tcp 3303 "OpenSSH alt"
+  check_port tcp 109 Dropbear
+  check_port tcp 80 HTTP
+  check_port tcp 443 "TLS/SSL"
+  check_port tcp 8888 "WS direct"
+  check_port tcp 8081 "API ssh-ws"
+  check_port udp 53 SlowDNS
+  check_port tcp 1194 OpenVPN
+  ui_rule
+
+  ui_label "FIREWALL"
+  if nft list ruleset >/dev/null 2>&1; then
+    local cnt
+    cnt=$(nft list ruleset 2>/dev/null | grep -c "hook input")
+    if [[ "$cnt" -gt 0 ]]; then
+      warn "Ada aturan input nftables. Kalau koneksi putus, jalankan:"
+      echo -e "        ${CYAN}nft list ruleset${NC}"
+      echo -e "        ${CYAN}nft delete table inet ssh_only${NC}"
+    else
+      ok "Tidak ada filter input di nftables."
+    fi
+  fi
+  command -v ufw >/dev/null 2>&1 && printf " ${WHITE}%-18s${NC} %s\n" "ufw" "$(ufw status 2>/dev/null | head -1)"
+  ui_rule
+
+  ui_label "FILE PENTING"
+  for f in /etc/nginx/nadia.conf /etc/nginx/risqinf.conf /etc/haproxy/haproxy.pem \
+           /etc/ssh-only/xray.crt /etc/ssh-only/xray.key /etc/ssh-only/ssh.db; do
+    if [[ -e "$f" ]]; then printf " ${GREEN}[ ADA ]${NC} %s\n" "$f"
+    else printf " ${RED}[HILANG]${NC} %s\n" "$f"; fi
+  done
+  ui_rule
+
+  ui_label "UJI KELUAR (internet server)"
+  if ping -c1 -W3 1.1.1.1 >/dev/null 2>&1; then ok "ping 1.1.1.1 OK"; else warn "ping 1.1.1.1 gagal (mungkin diblokir provider)"; fi
+  ui_foot
+  ui_back
+  menu
+}
+
+diag

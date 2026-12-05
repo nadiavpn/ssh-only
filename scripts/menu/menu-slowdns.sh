@@ -131,8 +131,19 @@ EOF
   systemctl daemon-reload
 }
 
-# Firewall is intentionally not modified: the server binds udp/53 directly.
-sd_fw_add() { :; }
+# Firewall rules are not modified. What must happen is freeing udp/53:
+# systemd-resolved listens on 127.0.0.53 only, which does not block a global
+# bind, but it is disabled here so nothing competes for port 53.
+sd_free_port53() {
+  if svc_active systemd-resolved; then
+    info "Stopping systemd-resolved so udp/53 is free for SlowDNS..."
+    systemctl disable --now systemd-resolved >/dev/null 2>&1
+    ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null
+    printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' >/etc/resolv.conf 2>/dev/null
+  fi
+}
+
+sd_fw_add() { sd_free_port53; }
 sd_fw_del() { :; }
 
 # --------------------------------------------------------

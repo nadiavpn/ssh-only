@@ -495,6 +495,8 @@ nginx_install_logic() {
   print_info "Configuring Nginx Enterprise Node..."
   apt-get install -y nginx >/dev/null 2>&1
 
+  mkdir -p /var/www/html/nadia
+  chmod 755 /var/www/html/nadia
   cat >/etc/nginx/nginx.conf <<EOF
 user www-data;
 worker_processes auto;
