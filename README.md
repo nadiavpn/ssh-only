@@ -1,15 +1,19 @@
 # SSH-Only VPN & Tunneling AutoScript
 
-Enterprise-grade SSH management system for Rocky Linux 9, RHEL, and CentOS.
+Enterprise-grade SSH management system for **Debian 13 (trixie)** only.
+
+> Note: this fork targets Debian 13 exclusively. The installer aborts on any
+> other OS. RHEL/CentOS/AlmaLinux are no longer supported.
 
 ## Features
 
-- **SSH Stack**: OpenSSH (22, 3303), Dropbear SSH (109), GO-TUNNEL PRO SSH-WebSocket (80, 443, 8888), BadVPN UDPGW (7300), OpenVPN TCP (1194).
+- **SSH Stack**: OpenSSH (22, 3303), Dropbear SSH (109, built from source, 2019.78), GO-TUNNEL PRO SSH-WebSocket (80, 443, 8888), BadVPN UDPGW (7300), OpenVPN TCP (1194).
 - **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
 - **SSL/TLS & Reverse Proxy**: HAProxy SNI multiplexing & Nginx enterprise routing with automatic Let's Encrypt SSL certificates. Falls back to a self-signed certificate if ACME fails, so TLS never blocks the install.
 - **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass.
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
 - **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`), auto-expire daemon (`auto-expire`).
+- **Automatic Cache & Log Cleaner**: daily systemd timer (`clean.timer`) that purges apt cache, vacuums the journal, trims tmp and oversized logs, deletes old backups, and drops the page cache. Manual menu: System -> Cache / Log Cleaner.
 - **SQLite Database**: Native SQLite storage (`/etc/ssh-only/ssh.db`) with WAL journal mode and full audit logging.
 - **System Tools**: Dynamic RAM-aware swap management, DNS Changer, Timezone Changer, Dropbear Version Compiler, Service Status Inspector, Telegram Notification setup, Encrypted Backup & Restore.
 
@@ -18,8 +22,8 @@ Enterprise-grade SSH management system for Rocky Linux 9, RHEL, and CentOS.
 ### Fast Install (Git Clone)
 
 ```bash
-sudo dnf update -y
-sudo dnf install git screen -y
+apt update -y
+apt install git screen -y
 git clone https://github.com/nadiavpn/ssh-only
 cd ssh-only
 chmod +x install.sh
@@ -89,8 +93,13 @@ Download the client binary for your users via menu -> `7`.
 
 ## Supported OS
 
-- Rocky Linux 9 (Recommended)
-- AlmaLinux 9 / RHEL 9 / CentOS Stream 9
+- Debian 13 (trixie) — x86_64 and aarch64 — only
+
+## Cache & Log Cleaner
+
+Runs automatically every day through `clean.timer`. To run it manually or toggle
+the timer: `menu` -> `5` (System) -> `9` (Cache / Log Cleaner). Tunables live in
+`/etc/ssh-only/clean.conf` (log retention, tmp age, backup retention, journal cap).
 
 ## License
 

@@ -2,12 +2,12 @@
 # ========================================================
 # Project: SSH-Only VPN Script by risqinf
 # Description: AutoScript SSH & Tunneling Management System
-# Developed for Rocky Linux 9 / RHEL / CentOS
-# Version: 1.0.0
+# Developed for Debian 13 (trixie) only
+# Version: 2.0.0-debian13
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/risqinf/ssh-only
 # ========================================================
-AS_VERSION="1.0.0"
+AS_VERSION="2.0.0-debian13"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
 [[ -z "$SCRIPT_DIR" ]] && SCRIPT_DIR="$(pwd)"
 
@@ -93,6 +93,15 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
+# --- OS check: Debian 13 (trixie) only ---
+. /etc/os-release 2>/dev/null
+if [ "${ID:-}" != "debian" ] || [ "${VERSION_ID:-}" != "13" ]; then
+  echo -e "${RED}Error: this script supports Debian 13 (trixie) only.${NC}"
+  echo -e "${YELLOW}Detected: ${PRETTY_NAME:-unknown}${NC}"
+  exit 1
+fi
+export DEBIAN_FRONTEND=noninteractive
+
 detect_resources
 
 # Password Root Change
@@ -143,36 +152,34 @@ print_success "Backup password saved to /etc/ssh-only/backup.pass (chmod 600)."
 sleep 1
 
 print_info "Updating system repositories..."
-dnf install epel-release -y >/dev/null 2>&1
-dnf makecache >/dev/null 2>&1
+apt-get update -y >/dev/null 2>&1
 
 print_info "Installing core dependencies..."
-dnf install wget curl openssl sudo binutils coreutils gnupg2 bc vnstat htop lsof jq sqlite tar gzip python3 ruby rubygems -y >/dev/null 2>&1
-gem install lolcat >/dev/null 2>&1
+apt-get install -y --no-install-recommends \
+  wget curl openssl sudo binutils coreutils gnupg bc vnstat htop lsof jq \
+  sqlite3 tar gzip zip unzip xz-utils python3 ruby ruby-dev build-essential \
+  ca-certificates socat dnsutils net-tools >/dev/null 2>&1
+gem install lolcat >/dev/null 2>&1 || true
 
 systemctl enable vnstat --now >/dev/null 2>&1
 systemctl restart vnstat >/dev/null 2>&1
 print_success "Core packages installed."
 
 print_info "Optimizing DNS resolution..."
-# Lock resolv.conf so NetworkManager / dhclient do not overwrite it on reboot.
-if command -v nmcli >/dev/null 2>&1; then
-  for c in $(nmcli -t -f NAME connection show 2>/dev/null); do
-    nmcli connection modify "$c" ipv4.dns "8.8.8.8,1.1.1.1" ipv4.ignore-auto-dns yes ipv4.dns-priority -1 >/dev/null 2>&1
-  done
-fi
+# Debian 13 uses systemd-resolved/dhclient; pin a stable static /etc/resolv.conf.
+systemctl disable --now systemd-resolved >/dev/null 2>&1
 mkdir -p /etc/NetworkManager/conf.d 2>/dev/null
 if [ -d /etc/NetworkManager/conf.d ]; then
   printf '[main]\ndns=none\n' >/etc/NetworkManager/conf.d/90-dns-none.conf
   systemctl restart NetworkManager >/dev/null 2>&1
 fi
-if [ -w /etc/resolv.conf ] || [ ! -L /etc/resolv.conf ]; then
-  printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' >/etc/resolv.conf
-fi
-systemctl disable --now systemd-resolved >/dev/null 2>&1
+chattr -i /etc/resolv.conf 2>/dev/null
+rm -f /etc/resolv.conf 2>/dev/null
+printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' >/etc/resolv.conf
+printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' >/etc/resolv.conf.head 2>/dev/null
 OUTIFACE=$(ip -4 route ls 2>/dev/null | grep default | grep -Po '(?<=dev )(\S+)' | head -1)
 [[ -n "$OUTIFACE" ]] && echo "$OUTIFACE" >/etc/ssh-only/iface 2>/dev/null
-print_success "DNS configured (locked against NetworkManager override here)."
+print_success "DNS configured (static /etc/resolv.conf)."
 
 print_info "Configuring SSH Access..."
 cd /etc/ssh || exit 1
@@ -183,7 +190,7 @@ sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' sshd_config
 grep -q "Port 3303" sshd_config || echo -e "Port 3303" >>sshd_config
 cd /root || exit 1
 systemctl daemon-reload
-systemctl restart sshd
+systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
 print_success "SSH Hardening complete (Port 22, 3303)."
 
 print_info "Registering nologin shell in /etc/shells..."
@@ -193,14 +200,16 @@ for s in /usr/sbin/nologin /sbin/nologin /bin/false; do
 done
 print_success "nologin shell registered."
 
-print_info "Configuring rsyslog for /var/log/secure..."
-dnf install rsyslog -y >/dev/null 2>&1
-if ! grep -rqs 'authpriv\.\*' /etc/rsyslog.conf /etc/rsyslog.d/ 2>/dev/null; then
+print_info "Configuring rsyslog for /var/log/auth.log..."
+apt-get install -y rsyslog >/dev/null 2>&1
+# Debian writes authpriv to /var/log/auth.log by default; also keep a
+# /var/log/secure copy for scripts that expect the RHEL-style path.
+if ! grep -rqs '00-ssh-only-secure' /etc/rsyslog.d/ 2>/dev/null; then
   echo 'authpriv.*    /var/log/secure' >/etc/rsyslog.d/00-ssh-only-secure.conf
 fi
 systemctl enable rsyslog --now >/dev/null 2>&1
 systemctl restart rsyslog >/dev/null 2>&1
-print_success "rsyslog active (authpriv -> /var/log/secure)."
+print_success "rsyslog active (authpriv -> /var/log/auth.log + secure)."
 
 print_info "Preparing system directories..."
 mkdir -p /etc/ssh-only/limit/ip/ssh
@@ -287,26 +296,54 @@ else
   print_error "Database library missing; menu may not function."
 fi
 
-print_info "Hardening Firewall (firewalld - strict allowlist)..."
-dnf install firewalld -y >/dev/null 2>&1
-systemctl enable firewalld --now >/dev/null 2>&1
+print_info "Hardening Firewall (nftables - strict allowlist)..."
+apt-get install -y nftables >/dev/null 2>&1
+if command -v ufw >/dev/null 2>&1; then ufw --force disable >/dev/null 2>&1 || true; fi
 
-firewall-cmd --set-default-zone=public >/dev/null 2>&1
-firewall-cmd --permanent --zone=public --set-target=default >/dev/null 2>&1
+mkdir -p /etc/nftables.d
+cat >/etc/nftables.d/ssh-only-filter.nft <<'NFT'
+table inet ssh_only {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif lo accept
+    ct state established,related accept
+    ct state invalid drop
+    ip protocol icmp accept
+    ip6 nexthdr icmpv6 accept
+    tcp dport { 22, 3303, 109, 80, 443, 8888, 1194 } accept
+    udp dport { 53, 5300, 7300, 68 } accept
+  }
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+  }
+  chain output {
+    type filter hook output priority filter; policy accept;
+  }
+}
+NFT
 
-firewall-cmd --permanent --zone=public --remove-port=1-65535/tcp >/dev/null 2>&1
-firewall-cmd --permanent --zone=public --remove-port=1-65535/udp >/dev/null 2>&1
+cat >/etc/nftables.d/ssh-only-nat.nft <<'NFT'
+table ip ssh_only_nat {
+  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    udp dport 53 redirect to :5300
+  }
+  chain postrouting {
+    type nat hook postrouting priority srcnat; policy accept;
+    oifname != "lo" masquerade
+  }
+}
+NFT
 
-firewall-cmd --permanent --zone=public --add-port=22/tcp >/dev/null 2>&1   # OpenSSH
-firewall-cmd --permanent --zone=public --add-port=3303/tcp >/dev/null 2>&1 # OpenSSH (alt)
-firewall-cmd --permanent --zone=public --add-port=109/tcp >/dev/null 2>&1  # Dropbear
-firewall-cmd --permanent --zone=public --add-port=80/tcp >/dev/null 2>&1   # HTTP
-firewall-cmd --permanent --zone=public --add-port=443/tcp >/dev/null 2>&1  # HTTPS/TLS
-firewall-cmd --permanent --zone=public --add-port=7300/udp >/dev/null 2>&1 # BadVPN UDPGW
-firewall-cmd --permanent --zone=public --add-port=1194/tcp >/dev/null 2>&1 # OpenVPN TCP
+cat >/etc/nftables.conf <<'NFT'
+#!/usr/sbin/nft -f
+flush ruleset
+include "/etc/nftables.d/*.nft"
+NFT
 
-firewall-cmd --reload >/dev/null 2>&1
-print_success "Firewall locked down (allowlist only)."
+systemctl enable nftables --now >/dev/null 2>&1
+nft -f /etc/nftables.conf >/dev/null 2>&1
+print_success "Firewall locked down (nftables allowlist)."
 
 print_info "Applying network tuning for ${TIER} tier (${RAM_MB} MB RAM, ${CPU_CORES} CPU)..."
 # Use a dedicated drop-in: survives unrelated packages that rewrite /etc/sysctl.conf.
@@ -341,9 +378,8 @@ sleep 1
 
 # Install Dropbear 2019
 dropbear_install_logic() {
-  print_info "Compiling Dropbear 2019.78 for Rocky Linux 9..."
-  dnf groupinstall "Development Tools" -y >/dev/null 2>&1
-  dnf install zlib-devel wget bzip2 -y >/dev/null 2>&1
+  print_info "Compiling Dropbear 2019.78 for Debian 13..."
+  apt-get install -y build-essential zlib1g-dev wget bzip2 >/dev/null 2>&1
   cd /usr/local/src || exit 1
   wget -q --no-check-certificate https://matt.ucc.asn.au/dropbear/releases/dropbear-2019.78.tar.bz2 ||
     wget -q --no-check-certificate https://dropbear.nl/mirror/releases/dropbear-2019.78.tar.bz2
@@ -407,7 +443,7 @@ cd /root || exit 1
 rm -fr dropbear*
 
 # Install SSH-over-WebSocket proxy: GO-TUNNEL PRO
-SSHWS_VERSION="v1.3.0"
+SSHWS_VERSION="v1.3.1"
 sshws_install_logic() {
   print_info "Installing SSH-WebSocket proxy (GO-TUNNEL PRO ${SSHWS_VERSION})..."
 
@@ -456,7 +492,7 @@ Wants=network-online.target
 Type=simple
 User=root
 ExecStart=/usr/local/bin/ssh-ws -b 0.0.0.0 -p 8888 -t 127.0.0.1:109 \
-  -l /var/log/ssh-ws.log --auth-log /var/log/secure --api-port 8081
+  -l /var/log/ssh-ws.log --auth-log /var/log/auth.log --api-port 8081
 Restart=always
 RestartSec=5
 LimitNOFILE=1000000
@@ -477,18 +513,16 @@ else
   sshws_install_logic
 fi
 
-print_info "Configuring SELinux booleans for the proxy stack..."
-if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce 2>/dev/null)" != "Disabled" ]]; then
-  dnf install -y policycoreutils >/dev/null 2>&1 || true
-  setsebool -P httpd_can_network_connect 1 2>/dev/null
-  setsebool -P httpd_can_network_connect_db 1 2>/dev/null
-  setsebool -P httpd_can_network_relay 1 2>/dev/null
-  print_success "SELinux booleans applied."
+print_info "Checking security module (AppArmor)..."
+if command -v aa-status >/dev/null 2>&1 && aa-status --enabled >/dev/null 2>&1; then
+  print_success "AppArmor enabled (nginx/haproxy profiles are not enforced by default)."
+else
+  print_info "AppArmor not active; continuing."
 fi
 
 print_info "Obtaining SSL Certificates (Let's Encrypt)..."
-dnf install socat lsof certbot -y >/dev/null 2>&1
-systemctl stop httpd nginx >/dev/null 2>&1
+apt-get install -y socat lsof certbot >/dev/null 2>&1
+systemctl stop nginx >/dev/null 2>&1
 certbot certonly --standalone --preferred-challenges http --agree-tos --email "admin@${domain}" -d "$domain" --non-interactive --keep-until-expiring || true
 
 if [[ -f /etc/letsencrypt/live/$domain/fullchain.pem && -f /etc/letsencrypt/live/$domain/privkey.pem ]]; then
@@ -509,10 +543,10 @@ fi
 
 nginx_install_logic() {
   print_info "Configuring Nginx Enterprise Node..."
-  dnf install nginx -y >/dev/null 2>&1
+  apt-get install -y nginx >/dev/null 2>&1
 
   cat >/etc/nginx/nginx.conf <<EOF
-user nginx;
+user www-data;
 worker_processes auto;
 worker_cpu_affinity auto;
 worker_rlimit_nofile ${NGX_RLIMIT};
@@ -610,7 +644,7 @@ fi
 
 haproxy_install_logic() {
   print_info "Configuring HAProxy Enterprise Balancing..."
-  dnf install haproxy -y >/dev/null 2>&1
+  apt-get install -y haproxy >/dev/null 2>&1
 
   mkdir -p /etc/haproxy
   cat /etc/ssh-only/xray.crt /etc/ssh-only/xray.key | tee /etc/haproxy/haproxy.pem >/dev/null
@@ -759,12 +793,35 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
+cat >/etc/systemd/system/clean.service <<'EOF'
+[Unit]
+Description=Cache & log cleaner (SSH-Only)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/clean --auto
+EOF
+
+cat >/etc/systemd/system/clean.timer <<'EOF'
+[Unit]
+Description=Run cache & log cleaner daily
+
+[Timer]
+OnCalendar=daily
+OnBootSec=15min
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl daemon-reload
-systemctl enable --now autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer
+systemctl enable --now autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
 
 # Extra utilities
-curl -s https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.rpm.sh | sudo bash >/dev/null 2>&1
-sudo dnf install speedtest -y >/dev/null 2>&1
+curl -s https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.deb.sh | bash >/dev/null 2>&1
+apt-get install -y speedtest >/dev/null 2>&1
 
 clear
 echo -e "clear ; menu" >/root/.profile
@@ -831,9 +888,9 @@ WEB_DIR="/var/www/html/risqinf/openvpn"
 EASYRSA_DIR="/etc/openvpn/easy-rsa"
 ovpn_install_logic() {
   print_info "Installing OpenVPN TCP..."
-  dnf install -y openvpn easy-rsa iptables-services >/dev/null 2>&1
-  mkdir -p $WEB_DIR $EASYRSA_DIR /etc/openvpn/server
-  cp -R /usr/share/easy-rsa/3/* "$EASYRSA_DIR"/
+  apt-get install -y openvpn easy-rsa iptables >/dev/null 2>&1
+  mkdir -p "$WEB_DIR" "$EASYRSA_DIR" /etc/openvpn/server
+  cp -R /usr/share/easy-rsa/. "$EASYRSA_DIR"/
   cd "$EASYRSA_DIR" || exit 1
 
   export EASYRSA_BATCH=1
@@ -856,7 +913,7 @@ ovpn_install_logic() {
 
   cp pki/ca.crt pki/issued/server.crt pki/private/server.key pki/dh.pem ta.key /etc/openvpn/server/
 
-  PLUGIN_PAM="/usr/lib64/openvpn/plugins/openvpn-plugin-auth-pam.so"
+  PLUGIN_PAM="/usr/lib/x86_64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so"
 
   cat >/etc/openvpn/server/server-tcp-1194.conf <<EOF
 port 1194
@@ -922,9 +979,7 @@ EOF
   echo 1 >/proc/sys/net/ipv4/ip_forward
   sed -i 's/#net.ipv4.ip_forward=1/net.ipv4.ip_forward=1/g' /etc/sysctl.d/99-ssh-only.conf 2>/dev/null
   sysctl --system >/dev/null 2>&1
-  firewall-cmd --zone=public --add-port=1194/tcp --permanent >/dev/null 2>&1
-  firewall-cmd --add-masquerade --permanent >/dev/null 2>&1
-  firewall-cmd --reload >/dev/null 2>&1
+  nft -f /etc/nftables.d/ssh-only-nat.nft >/dev/null 2>&1
 
   systemctl enable openvpn-server@server-tcp-1194 >/dev/null 2>&1
   systemctl restart openvpn-server@server-tcp-1194 >/dev/null 2>&1

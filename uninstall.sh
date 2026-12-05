@@ -25,7 +25,7 @@ fi
 echo "[1/8] Stopping and disabling services..."
 SERVICES=(
     haproxy nginx dropbear ssh-ws slowdns
-    autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer
+    autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
     openvpn-server@server-tcp-1194
 )
 for svc in "${SERVICES[@]}"; do
@@ -41,6 +41,7 @@ rm -f /etc/systemd/system/autoexpire.timer   /etc/systemd/system/autoexpire.serv
 rm -f /etc/systemd/system/limit-ip-ssh.timer /etc/systemd/system/limit-ip-ssh.service
 rm -f /etc/systemd/system/backup.timer       /etc/systemd/system/backup.service
 rm -f /etc/systemd/system/fixlog.timer       /etc/systemd/system/fixlog.service
+rm -f /etc/systemd/system/clean.timer        /etc/systemd/system/clean.service
 systemctl daemon-reload
 
 echo "[3/8] Removing binaries and runtime files..."
@@ -55,7 +56,7 @@ echo "[4/8] Removing management scripts and libraries..."
 rm -rf /usr/local/sbin/lib
 for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     add-ssh trial-ssh delete-ssh renew-ssh recovery-ssh cek-ssh config-ssh list-ssh limit-ip-ssh \
-    add-bulk xp-ssh menu-slowdns backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
+    add-bulk xp-ssh menu-slowdns clean backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
     rm -f "/usr/local/sbin/$cmd"
 done
 
@@ -107,15 +108,11 @@ if [[ -f /swapfile ]]; then
 fi
 
 echo "[8/8] Removing firewall rules..."
-for p in 3303/tcp 109/tcp 80/tcp 443/tcp 1194/tcp; do
-    firewall-cmd --permanent --zone=public --remove-port="$p" >/dev/null 2>&1
-done
-firewall-cmd --permanent --zone=public --remove-port=7300/udp >/dev/null 2>&1
-firewall-cmd --permanent --direct --remove-rule ipv4 nat PREROUTING 0 -p udp --dport 53 -j REDIRECT --to-ports 5300 >/dev/null 2>&1
-firewall-cmd --permanent --remove-port=53/udp >/dev/null 2>&1
-firewall-cmd --permanent --remove-port=5300/udp >/dev/null 2>&1
-firewall-cmd --permanent --remove-masquerade >/dev/null 2>&1
-firewall-cmd --reload >/dev/null 2>&1
+# Remove only our nftables tables; leave the rest of the system firewall alone.
+nft delete table inet ssh_only 2>/dev/null
+nft delete table ip ssh_only_nat 2>/dev/null
+rm -f /etc/nftables.d/ssh-only-filter.nft /etc/nftables.d/ssh-only-nat.nft 2>/dev/null
+nft -f /etc/nftables.conf >/dev/null 2>&1
 
 echo ""
 echo -e "\e[0;42;30m              UNINSTALLATION COMPLETE                       \e[0m"

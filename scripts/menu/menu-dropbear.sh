@@ -57,7 +57,7 @@ fi
 rm -f "$DROPBEAR_BIN"; rm -f "${DROPBEAR_LIB:?}"/*; rm -f "${DROPBEAR_CONFIG:?}"/*; rm -f "$DROPBEAR_MAN"
 clear
 
-dnf groupinstall "Development Tools" -y && dnf install zlib-devel wget bzip2 -y
+apt-get install -y build-essential zlib1g-dev bzip2 wget
 clear
 
 echo -e "${BIGreen}Downloading Dropbear version $DROPBEAR_VERSION...${BIWhite}"

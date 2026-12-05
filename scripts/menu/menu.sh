@@ -2,7 +2,7 @@
 # ========================================================
 # Project: SSH-Only VPN Script by risqinf
 # Description: SSH Only Management System Main Menu
-# Developed for Rocky Linux 9 / RHEL / CentOS
+# Developed for Debian 13 (trixie)
 # ========================================================
 
 [[ -f /usr/local/sbin/lib/db.sh ]] && . /usr/local/sbin/lib/db.sh && db_init 2>/dev/null

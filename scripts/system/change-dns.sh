@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ========================================================
 # Project: SSH-Only VPN Script by risqinf
-# Description: DNS changer (Rocky Linux 9 / RHEL / CentOS)
+# Description: DNS changer (Debian 13 / systemd-resolved)
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/risqinf/ssh-only
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 G='\033[0;32m'
-NC='\e[0m'
+: "${NC:=}"
 
 mdns() {
     clear

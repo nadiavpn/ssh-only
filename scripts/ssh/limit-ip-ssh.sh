@@ -10,8 +10,8 @@
 db_init
 
 WSLOG="/var/log/ssh-ws.log"
-if   [ -e /var/log/secure ];   then SECLOG=/var/log/secure
-elif [ -e /var/log/auth.log ]; then SECLOG=/var/log/auth.log
+if   [ -e /var/log/auth.log ]; then SECLOG=/var/log/auth.log
+elif [ -e /var/log/secure ];   then SECLOG=/var/log/secure
 else exit 0
 fi
 

@@ -14,19 +14,21 @@ ROWS=(
   "ssh-ws|SSH WebSocket|8888"
   "slowdns|SlowDNS (DNSTT)|53/5300 udp"
   "sshd|OpenSSH|22, 3303"
+  "ssh|OpenSSH (debian unit)|-"
   "openvpn-server@server-tcp-1194|OpenVPN TCP|1194"
   "vnstat|vnStat (bandwidth)|-"
-  "rsyslog|rsyslog (secure)|-"
-  "firewalld|Firewall|-"
+  "rsyslog|rsyslog (auth.log)|-"
+  "nftables|nftables (firewall)|-"
   "autoexpire.timer|Auto-expire (timer)|-"
   "limit-ip-ssh.timer|SSH ip-limit (timer)|-"
   "backup.timer|Backup (timer)|-"
   "fixlog.timer|Log cleanup (timer)|-"
+  "clean.timer|Cache clean (timer)|-"
 )
 
 is_critical() {
   case "$1" in
-    sshd|haproxy|nginx|dropbear|ssh-ws|firewalld) return 0 ;;
+    sshd|haproxy|nginx|dropbear|ssh-ws|nftables) return 0 ;;
     *) return 1 ;;
   esac
 }

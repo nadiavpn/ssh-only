@@ -39,7 +39,7 @@ cp -f "$AS_DOMAIN_FILE" "$work/etc/" 2>/dev/null
 cp -f "$AS_BOTKEY" "$AS_CHATID" "$work/etc/" 2>/dev/null
 cp -f /etc/passwd /etc/shadow /etc/group /etc/gshadow "$work/" 2>/dev/null
 
-dnf install zip -y >/dev/null 2>&1
+apt-get install -y zip >/dev/null 2>&1
 ( cd "$work" && zip -rqP "$PASSWORD" "$zip_file" . )
 rm -rf "$work"
 

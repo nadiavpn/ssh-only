@@ -8,12 +8,16 @@
 : > /var/log/messages       2>/dev/null
 : > /var/log/syslog         2>/dev/null
 
-if [[ -f /var/log/secure ]]; then
-    tail -n 2000 /var/log/secure > /var/log/secure.tmp 2>/dev/null && \
-        cat /var/log/secure.tmp > /var/log/secure && rm -f /var/log/secure.tmp
-fi
+SECLOG=""
+[[ -f /var/log/auth.log ]] && SECLOG=/var/log/auth.log
+[[ -f /var/log/secure ]] && sec2=/var/log/secure
 
-if [[ -f /var/log/ssh-ws.log ]]; then
-    tail -n 5000 /var/log/ssh-ws.log > /var/log/ssh-ws.log.tmp 2>/dev/null && \
-        cat /var/log/ssh-ws.log.tmp > /var/log/ssh-ws.log && rm -f /var/log/ssh-ws.log.tmp
-fi
+trim() {
+    local f="$1" n="$2"
+    [[ -f "$f" ]] || return 0
+    tail -n "$n" "$f" > "$f.tmp" 2>/dev/null && cat "$f.tmp" > "$f" && rm -f "$f.tmp"
+}
+
+[[ -n "$SECLOG" ]] && trim "$SECLOG" 2000
+[[ -n "${sec2:-}" ]] && trim "$sec2" 2000
+trim /var/log/ssh-ws.log 5000

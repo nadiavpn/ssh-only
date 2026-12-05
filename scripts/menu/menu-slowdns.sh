@@ -132,21 +132,27 @@ EOF
 }
 
 sd_fw_add() {
-  command -v firewall-cmd >/dev/null 2>&1 || return 0
-  firewall-cmd --permanent --add-port=${SD_PORT}/udp >/dev/null 2>&1
-  firewall-cmd --permanent --add-port=53/udp >/dev/null 2>&1
-  # Redirect public udp/53 -> dnstt port (so the NS delegation reaches dnstt)
-  firewall-cmd --permanent --direct --add-rule ipv4 nat PREROUTING 0 \
-    -p udp --dport 53 -j REDIRECT --to-ports ${SD_PORT} >/dev/null 2>&1
-  firewall-cmd --reload >/dev/null 2>&1
+  command -v nft >/dev/null 2>&1 || return 0
+  mkdir -p /etc/nftables.d
+  cat >/etc/nftables.d/ssh-only-nat.nft <<'NFT'
+table ip ssh_only_nat {
+  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    udp dport 53 redirect to :5300
+  }
+  chain postrouting {
+    type nat hook postrouting priority srcnat; policy accept;
+    oifname != "lo" masquerade
+  }
+}
+NFT
+  nft -f /etc/nftables.d/ssh-only-nat.nft >/dev/null 2>&1
 }
 
 sd_fw_del() {
-  command -v firewall-cmd >/dev/null 2>&1 || return 0
-  firewall-cmd --permanent --direct --remove-rule ipv4 nat PREROUTING 0 \
-    -p udp --dport 53 -j REDIRECT --to-ports ${SD_PORT} >/dev/null 2>&1
-  firewall-cmd --permanent --remove-port=${SD_PORT}/udp >/dev/null 2>&1
-  firewall-cmd --reload >/dev/null 2>&1
+  command -v nft >/dev/null 2>&1 || return 0
+  nft delete table ip ssh_only_nat >/dev/null 2>&1
+  rm -f /etc/nftables.d/ssh-only-nat.nft 2>/dev/null
 }
 
 # --------------------------------------------------------
