@@ -29,10 +29,13 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   example `36712` or `20000-30000`).
 - **SSL/TLS & Reverse Proxy**: HAProxy SNI routing & Nginx enterprise routing with automatic Let's Encrypt SSL certificates. Falls back to a self-signed certificate if ACME fails, so TLS never blocks the install.
 
-  On port 443 HAProxy reads the TLS ClientHello (SNI) and routes:
-  our own hostnames (`domain`, `www.domain`) to the web/WebSocket stack,
-  and any other SNI — including the hostname a VPN app invents — to SSH.
-  Clients that do not send SNI still work through the HTTP sniff fallback.
+  HAProxy terminates TLS on 443/447/8443/2083 and routes the decrypted
+  stream: a stream that starts with `SSH-` goes to Dropbear (SSH SSL /
+  direct), `GET /nadia/` (the OpenVPN profile downloads) goes to nginx, and
+  everything else - any SNI, any payload - goes to the WS engine, exactly as
+  on the plain ports 80/8080/2082/8880. On port 80, `/.well-known/acme-challenge/`
+  goes to nginx too, so certificates are issued and renewed without stopping
+  anything.
 - **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass. One SSH account covers every transport: OpenSSH, Dropbear, WS/TLS, SlowDNS (forwards to Dropbear), BadVPN UDPGW and ZiVPN (same password).
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
 - **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`), auto-expire daemon (`auto-expire`).
@@ -168,8 +171,8 @@ connects it to Dropbear 109. The installer puts it in place automatically on
 amd64; other architectures keep the standard Go engine
 (`SSH_ONLY_WILD=0 ./install.sh` also keeps it).
 
-HAProxy sends plain HTTP on 80/8080/2082/8880 straight to the engine
-(`default_backend ssh_ws` -> 127.0.0.1:8888).
+HAProxy sends every port to it (`default_backend ssh_ws` -> 127.0.0.1:8888):
+plain 80/8080/2082/8880 and, after TLS, 443/447/8443/2083.
 
 `menu` -> `5` -> `15` (Mesin WS):
 
@@ -226,34 +229,34 @@ System menu (`5`):
 If a VPN client cannot connect, run `menu` -> `5` -> `7` first: that screen shows
 which service is down or which port is not listening.
 
-## Which WS engine is active, and what it does to port 80
+## HAProxy routing and certificates
 
-`menu` -> `5` -> `15` (Mesin WS) installs and switches the pure-C engine.
-Confirmed behaviour on the live host, worth knowing before switching:
+**Routing (verified on HAProxy 3.0.11, 6 Dec 2026).** Both frontends start
+routing as soon as the client has sent anything (`req.len gt 0`) and match on
+`req.payload(0,0)`, i.e. whatever has arrived. The earlier rules asked for a
+fixed length (`req.payload(0,512)`), which never matched a shorter request, so
+ACME challenges reached the WS engine; and the TLS frontend waited for a
+ClientHello that never comes after termination, which held every TLS
+connection for 500 ms and then sent all HTTP to nginx, whose parser answered
+odd payloads such as `HTTP/69` with 505.
 
-| Engine | Plain HTTP `GET /` on port 80 | Port 80/443 for clients |
-|--------|-------------------------------|--------------------------|
-| Go (GO-TUNNEL, engine v1.3.1) | real landing page (nginx, via HAProxy) | WebSocket + HTTP |
-| Pure C (`nadiavpn/sshws`, v1.4.0) | **`101 Switching Protocols` for any request** | WebSocket only |
-
-With the C engine active the landing page and the ACME validation files are no
-longer reachable on port 80.
-
-**Issuing a certificate.** Let's Encrypt validates the HTTP-01 challenge on
-port 80 only - the port cannot be moved, so `--http-01-port` is no help here.
-Because HAProxy owns port 80 and the nginx fallback does not take effect, the
-installer frees port 80 for a few seconds:
+**Issuing a certificate.** Let's Encrypt validates HTTP-01 on port 80 only.
+HAProxy sends `/.well-known/acme-challenge/` there to nginx, which serves it
+from `/var/www/html/nadia`, so:
 
 ```bash
-systemctl stop haproxy
-certbot certonly --standalone --preferred-challenges http -d <domain> \
-  --agree-tos --email admin@<domain> --non-interactive
-systemctl start haproxy
+certbot certonly --webroot -w /var/www/html/nadia --preferred-challenges http \
+  -d <domain> --agree-tos --email admin@<domain> --non-interactive
+cert-deploy
 ```
 
-That interrupts 80/443 for a few seconds (fine weekly). To avoid any
-interruption, use DNS-01 with the Cloudflare API instead, since this domain
-already runs on Cloudflare nameservers:
+needs nothing stopped, and neither do its renewals. `menu` -> Domain &
+Certificate -> Renew does exactly this; only if the webroot check fails does it
+offer the old standalone way (HAProxy stopped for a few seconds, with a timer
+that starts it again after 3 minutes if the session dies). The installer does
+the same, and does not touch a certificate with more than 30 days left.
+
+DNS-01 with the Cloudflare API also works, if the domain is on Cloudflare:
 
 ```bash
 apt-get install -y python3-certbot-dns-cloudflare
@@ -261,13 +264,6 @@ printf 'dns_cloudflare_api_token = <TOKEN>\n' > /etc/letsencrypt/cf.ini
 chmod 600 /etc/letsencrypt/cf.ini
 certbot certonly --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cf.ini \
   -d <domain> --agree-tos --email admin@<domain> --non-interactive
-```
-
-The token is created in the Cloudflare dashboard (My Profile -> API Tokens,
-"Edit zone DNS" for the domain) and never has to touch the server otherwise.
-After either method, install it with:
-
-```bash
 cert-deploy
 ```
 
@@ -276,17 +272,8 @@ cert-deploy
 config (putting the old file back if it fails) and **reloads** HAProxy, so
 nobody is disconnected. It also runs after every automatic renewal, through
 `/etc/letsencrypt/renewal-hooks/deploy/ssh-only.sh`; the matching `pre` and
-`post` hooks stop and start HAProxy around standalone renewals only. The
-installer does not stop HAProxy at all while the current certificate has more
-than 30 days left. `menu` -> Domain & Certificate -> Renew does the standalone
-issuance above, asks first, and never deletes the certificate in use.
-
-The nginx fallback in the HAProxy `http_in` frontend (`use_backend nginx_http
-if is_acme`) does not take effect on this setup. Verified on HAProxy 3.0.11 by
-removing the unchained `tcp-request content accept` and adding
-`check-send-proxy` to the nginx backend: port 80 still reaches the WS engine.
-The rule is kept in the config with a comment so it is ready if the routing is
-ever reworked, and the working renewal command is recorded next to it.
+`post` hooks stop and start HAProxy only for a certificate that was issued
+standalone.
 
 ## Security hardening
 
@@ -300,7 +287,7 @@ clients, so it lives behind a menu you have to walk through:
 |--------|--------------|------|
 | 1. fail2ban | Bans an IP for 1 hour after 5 failed SSH logins in 10 minutes. Watches exactly the SSH ports in `sshd_config`, uses the systemd journal as backend, and always ignores loopback and the private ranges. | Low. It cannot lock you out of a session that is already open, and `fail2ban-client set sshd unbanip <IP>` undoes a ban. |
 | 2. Root login | Sets `PermitRootLogin`. "Key only" is the recommended setting. | **Read the warning.** If the provider panel logs in as root with a password, key-only closes that door too. The script refuses the change when `/root/.ssh/authorized_keys` is empty and rolls back a config `sshd` rejects. |
-| 3. Squid 3128 | Adds a login on top of the default (which already relays only to this server), with the username and password you type. | Medium. Clients have to be given the credentials, otherwise their proxy stops working. The old config is restored automatically if `squid -k parse` or the restart fails. |
+| 3. Squid 3128 | Adds a login on top of the default (which already relays only to this server and its customer ports), with the username and password you type. | Medium. Clients have to be given the credentials, otherwise their proxy stops working. The old rules stay if `squid -k parse` rejects the new ones. |
 
 `fail2ban` is installed on demand; if the package is unavailable the install
 is aborted with a message instead of leaving a broken jail behind.
@@ -381,55 +368,56 @@ Version differences are handled so the same config runs on all of them:
 
 ## REST API (ssh-ws)
 
-The SSH-WebSocket proxy ships a JSON REST API, reachable on the server IP at
-port **8081**:
-
-| Endpoint | Contents |
-|----------|----------|
-| `/api/status` | proxy status |
-| `/api/sessions` | all sessions |
-| `/api/sessions/active` | sessions active now |
-| `/api/users` | users seen |
-| `/api/stats` | totals |
-
-Example:
-
-```bash
-curl -s http://YOUR_SERVER_IP:8081/api/status | jq
-curl -s http://YOUR_SERVER_IP:8081/api/sessions/active | jq
-```
-
-Run these on the server (or through an SSH tunnel: `ssh -L 8081:127.0.0.1:8081
-root@YOUR_SERVER_IP`). `--api-port 0` in the service disables the API entirely.
-
-> **The API has no authentication.** Besides listing usernames, client IPs
-> and bandwidth, it has endpoints that create, renew, lock and delete
-> accounts and disconnect sessions (`/api/account/*`, `/api/disconnect`).
-> It is therefore **not reachable from the internet**: [net-guard](#net-guard)
-> drops port 8081 from anything but the server itself.
+The ssh-ws engine opens a JSON REST API on port **8081** (`/api/status`,
+`/api/sessions`, `/api/users`, `/api/stats`, and `/api/account/*` and
+`/api/disconnect`, which create, renew, lock and delete accounts and end
+sessions). It asks for a key from other addresses but answers `127.0.0.1`
+without one, and every customer can reach `127.0.0.1` through an SSH tunnel.
+Nothing in this project uses it, so [net-guard](#net-guard) closes it
+completely, loopback included. `--api-port 0` in the ssh-ws unit should switch
+it off at the source as well (not tested here: it needs a restart of the
+engine, which drops every WS customer).
 
 ### net-guard
 
-The ssh-ws engine binds the API (8081) and its UDPGW (7300) on every
-interface. `net-guard.service` loads one nftables table of its own,
+`net-guard.service` loads one nftables table of its own,
 `inet ssh_only_guard`, which:
 
-- drops tcp/8081 and tcp/7300 unless they come from the server itself
-  (tunnel clients reach UDPGW as `127.0.0.1:7300`, so they are unaffected);
+- refuses every connection to tcp/8081 (the API), loopback included;
+- drops tcp/7300 (UDPGW) and tcp/81 (nginx behind HAProxy) unless they come
+  from the server itself (tunnel clients reach UDPGW as `127.0.0.1:7300`, so
+  they are unaffected);
 - redirects SlowDNS's udp/5300 to udp/53.
 
 Nothing else in the firewall is read or changed: fail2ban's and your
-provider's rules stay as they are. Commands: `net-guard status`, `net-guard
-check` (print and validate without applying), `net-guard flush` (remove until
-the next boot or apply).
+provider's rules stay as they are. `nftables.service` flushes every table when
+it starts, reloads or stops, so a drop-in
+(`nftables.service.d/ssh-only-net-guard.conf`) applies net-guard again after
+each of those. Commands: `net-guard status`, `net-guard check` (print and
+validate without applying), `net-guard flush` (remove until the next boot or
+apply).
 
-To let a dashboard on another server use the API, list its address in
-`/etc/ssh-only/net-guard.conf` and apply:
+`API_ALLOW` in `/etc/ssh-only/net-guard.conf` still lets listed outside
+addresses reach 8081; the engine then wants its key.
 
-```bash
-echo 'API_ALLOW="203.0.113.7"' > /etc/ssh-only/net-guard.conf
-net-guard
-```
+## OpenVPN logins
+
+OpenVPN checks username and password through its own PAM service,
+`/etc/pam.d/openvpn`: customer accounts only (uid 1000-59999 with a nologin
+shell). Root and system accounts are refused before any password is checked;
+with the generic `login` service they could be guessed without limit, since
+fail2ban watches sshd only.
+
+## Squid (3128)
+
+`squid-rules` writes `/etc/squid/conf.d/nadia.conf`: Squid relays only to this
+server's own addresses, and only to the ports customers use (22, 80, 90, 109,
+143, 443, the extra SSH ports, 1194 and the HAProxy ports). `CONNECT ip:22`,
+`:109`, `:143` payloads work (Debian's default allowed CONNECT to 443 only);
+internal ports (81, 7300, 8081) and the rest of the internet are refused.
+Login mode (Security Hardening -> 3) adds a user and password on top.
+Changes are checked with `squid -k parse` and applied with
+`squid -k reconfigure`, so connected clients stay connected.
 
 ## Cache & Log Cleaner
 

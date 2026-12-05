@@ -7,10 +7,15 @@
 # Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 # The ssh-ws engine opens its REST API (8081) and UDPGW (7300) on every
-# interface. The API needs no key and can list customers, create or delete
-# accounts and disconnect sessions; UDPGW is only meant for clients inside an
-# SSH tunnel (they reach it as 127.0.0.1:7300). This drops both from anything
-# but loopback. Customer-facing ports are not touched.
+# interface. UDPGW is only meant for clients inside an SSH tunnel (they reach
+# it as 127.0.0.1:7300), so it is dropped from anything but loopback.
+#
+# The API can list customers with their passwords, create or delete accounts
+# and disconnect sessions. It asks for a key from other addresses but answers
+# 127.0.0.1 without one, and every customer can reach 127.0.0.1 through an
+# SSH tunnel (Dropbear and ZiVPN connect as root, so the user id cannot tell
+# them apart). Nothing in this project uses the API, so connections to 8081
+# over loopback are refused as well. Customer-facing ports are not touched.
 #
 # Everything lives in the table "inet ssh_only_guard": nothing else in the
 # system firewall (fail2ban, the provider's rules) is read or changed.
@@ -23,7 +28,8 @@
 #   net-guard uninstall  disable the service and remove the rules
 #
 # Optional /etc/ssh-only/net-guard.conf:
-#   API_ALLOW="203.0.113.7 198.51.100.0/24"   # may still reach 8081
+#   API_ALLOW="203.0.113.7 198.51.100.0/24"   # may still reach 8081 from
+#                                              # outside (the API wants a key)
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 command -v err >/dev/null 2>&1 || { err() { echo "[ERROR] $1"; }; ok() { echo "[OK] $1"; }; info() { echo "[INFO] $1"; }; warn() { echo "[WARN] $1"; }; }
@@ -32,7 +38,11 @@ TABLE="ssh_only_guard"
 CONF="/etc/ssh-only/net-guard.conf"
 UNIT="/etc/systemd/system/net-guard.service"
 SELF="/usr/local/sbin/net-guard"
-LOCAL_TCP_PORTS="8081, 7300"
+# 81: nginx behind HAProxy (it expects the PROXY protocol, so a direct
+# client only gets errors; HAProxy reaches it over loopback).
+LOCAL_TCP_PORTS="81, 8081, 7300"
+API_PORT=8081
+NFT_DROPIN="/etc/systemd/system/nftables.service.d/ssh-only-net-guard.conf"
 
 [[ $EUID -eq 0 ]] || { err "Run as root."; exit 1; }
 
@@ -79,6 +89,11 @@ ruleset() {
   [[ -n "$v6" ]] && echo "    tcp dport 8081 ip6 saddr { ${v6} } accept"
   echo "    tcp dport { ${LOCAL_TCP_PORTS} } drop"
   echo "  }"
+  # Locally made connections (customer tunnels included) leave through lo.
+  echo "  chain output {"
+  echo "    type filter hook output priority filter - 10; policy accept;"
+  echo "    oifname \"lo\" tcp dport ${API_PORT} reject with tcp reset"
+  echo "  }"
   if [[ -n "$redir" ]]; then
     echo "  chain prerouting {"
     echo "    type nat hook prerouting priority dstnat; policy accept;"
@@ -105,9 +120,19 @@ apply() {
 flush() { have_nft && nft delete table inet "$TABLE" 2>/dev/null; return 0; }
 
 install_unit() {
+  # nftables.service runs "flush ruleset" on start, reload and stop, which
+  # would remove this table too: put the rules back after each of them.
+  mkdir -p "${NFT_DROPIN%/*}"
+  cat >"$NFT_DROPIN" <<EOF
+# Nadia VPN SSH Only: nftables.conf flushes every table; restore net-guard.
+[Service]
+ExecStartPost=-${SELF}
+ExecReload=-${SELF}
+ExecStopPost=-${SELF}
+EOF
   cat >"$UNIT" <<EOF
 [Unit]
-Description=Nadia VPN SSH Only: keep the API (8081) and UDPGW (7300) local
+Description=Nadia VPN SSH Only: keep the API (8081) closed and UDPGW (7300) local
 Wants=network-pre.target
 After=network-pre.target
 
@@ -132,11 +157,11 @@ case "${1:-apply}" in
   check)     have_nft || { err "nft not found."; exit 1; }
              tmp=$(mktemp); ruleset | tee "$tmp"; nft -c -f "$tmp"; rc=$?; rm -f "$tmp"; exit $rc ;;
   install)   if install_unit && systemctl is-active --quiet net-guard.service; then
-               ok "net-guard active: 8081 and 7300 reachable from this server only."
+               ok "net-guard active: API 8081 closed, UDPGW 7300 reachable from this server only."
              else
                err "net-guard did not start: journalctl -u net-guard -n 20"; exit 1
              fi ;;
   uninstall) systemctl disable --now net-guard.service >/dev/null 2>&1; flush
-             rm -f "$UNIT"; systemctl daemon-reload ;;
+             rm -f "$UNIT" "$NFT_DROPIN"; rmdir "${NFT_DROPIN%/*}" 2>/dev/null; systemctl daemon-reload ;;
   *) echo "usage: net-guard [apply|status|flush|install|uninstall]"; exit 2 ;;
 esac

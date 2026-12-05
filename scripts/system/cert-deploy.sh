@@ -17,10 +17,10 @@ require_root
 # --hooks: make certbot's scheduled renewals work on this stack.
 #  - deploy: copy every renewed certificate into HAProxy (without this the
 #    copies in haproxy.pem were never refreshed and expired at day 90);
-#  - pre/post: certificates are issued standalone (HTTP-01 on port 80 always
-#    reaches the WS engine here), and certbot renews them the same way, which
-#    needs port 80: stop HAProxy for those renewals only. A certificate
-#    switched to DNS-01 (see README) renews without stopping anything.
+#  - pre/post: a certificate issued with --webroot (the default now: HAProxy
+#    sends port 80's /.well-known/acme-challenge/ to nginx) renews without
+#    stopping anything. One issued --standalone renews the same way, which
+#    needs port 80: HAProxy is stopped for those renewals only.
 if [[ "${1:-}" == "--hooks" ]]; then
   h=/etc/letsencrypt/renewal-hooks
   mkdir -p "$h/deploy" "$h/pre" "$h/post"

@@ -215,6 +215,11 @@ print_success "Core packages installed."
 
 print_info "Optimizing DNS resolution..."
 # Debian 13 uses systemd-resolved/dhclient; pin a stable static /etc/resolv.conf.
+# Remember whether resolved was in use, once, so uninstall can put it back.
+if [[ ! -f /etc/ssh-only/resolved-was-enabled ]]; then
+  mkdir -p /etc/ssh-only
+  systemctl is-enabled systemd-resolved 2>/dev/null >/etc/ssh-only/resolved-was-enabled || true
+fi
 systemctl disable --now systemd-resolved >/dev/null 2>&1
 mkdir -p /etc/NetworkManager/conf.d 2>/dev/null
 if [ -d /etc/NetworkManager/conf.d ]; then
@@ -491,7 +496,9 @@ ssh_anywhere() { ss -tlnH 2>/dev/null | grep -qE '[:.](22|3303|222|2269|777|444|
 start_sshd_direct() {
   mkdir -p /run/sshd 2>/dev/null
   chmod 0755 /run/sshd 2>/dev/null
-  pkill -x sshd 2>/dev/null
+  # No "pkill -x sshd" here: nothing is listening, so the only sshd processes
+  # left are sessions, and before OpenSSH 9.8 they are named sshd too (Debian
+  # 11/12, Ubuntu up to 24.04). Killing them ended this installer's session.
   setsid /usr/sbin/sshd >/dev/null 2>&1 || setsid sshd >/dev/null 2>&1
   sleep 1
   ssh_on_22 || ssh_anywhere
@@ -677,9 +684,21 @@ menu_install_logic() {
 
 if [[ -f "/usr/local/sbin/menu" ]]; then
   print_warn "Menu scripts already exist."
-  echo -e "1) Skip\n2) Update Menu"
+  echo -e "1) Skip\n2) Update Menu (default)"
   read -rp "Select [1-2]: " menu_choice
-  [[ "$menu_choice" == "2" ]] && menu_install_logic
+  if [[ "$menu_choice" == "1" ]]; then
+    # This installer calls these helpers further down; an older install may
+    # not have them, so skipping would leave the API open or Squid unchanged.
+    for helper in net-guard cert-deploy zivpn-sync squid-rules; do
+      if [[ ! -x "/usr/local/sbin/${helper}" ]]; then
+        print_warn "${helper} is missing; updating the menu scripts anyway."
+        menu_install_logic
+        break
+      fi
+    done
+  else
+    menu_install_logic
+  fi
 else
   menu_install_logic
 fi
@@ -808,7 +827,10 @@ EOF
 </p>
 ISSUE_EOF
   systemctl daemon-reload
-  systemctl enable dropbear --now >/dev/null 2>&1
+  # restart, not "enable --now": on a rebuild the old binary is still running
+  # and "--now" leaves it running. A restart ends the Dropbear sessions.
+  systemctl enable dropbear >/dev/null 2>&1
+  systemctl restart dropbear >/dev/null 2>&1
   ensure_enabled dropbear
   check_service dropbear
   # Report the version that actually runs. The binary lives in /usr/sbin, so a
@@ -836,7 +858,7 @@ if systemctl is-active dropbear &>/dev/null && [[ "$DB_HAVE" == "$DB_WANT" ]]; t
   print_success "Dropbear ${DB_HAVE} is already running (target version)."
 elif systemctl is-active dropbear &>/dev/null; then
   print_warn "Dropbear ${DB_HAVE:-?} is running but this project pins ${DB_WANT}; rebuilding."
-  print_info "The service keeps serving during the build; only the binary is replaced."
+  print_info "The service keeps serving during the build; Dropbear customers reconnect once it restarts."
   dropbear_install_logic
 else
   dropbear_install_logic
@@ -1107,52 +1129,66 @@ fi
 print_info "Obtaining SSL Certificates (Let's Encrypt)..."
 apt-get install -y socat lsof certbot >/dev/null 2>&1
 
-# Certificate issuance. Two facts drive this block, both verified:
-#  1. Let's Encrypt's HTTP-01 challenge is ALWAYS validated on port 80 (or 443
-#     after a redirect). The challenge port cannot be moved, so certbot's
-#     --http-01-port does not help here.
-#  2. On this stack port 80 is owned by HAProxy, and the nginx fallback in its
-#     http_in frontend does not take effect (tested: port 80 always reaches the
-#     WS engine). nginx therefore never sees the challenge.
-# So the only reliable HTTP-01 path is to free port 80 briefly: stop HAProxy,
-# let certbot answer the challenge itself (--standalone), then put HAProxy back.
-# That briefly interrupts 80/443; for a weekly renewal that is a normal trade.
-# A DNS-01 setup with the Cloudflare API avoids the interruption entirely and
-# is documented in the README (needs a CF token that only the operator has).
+# Certificate issuance. Let's Encrypt validates HTTP-01 on port 80 only.
+#  - On a re-run, HAProxy already holds port 80 and sends
+#    /.well-known/acme-challenge/ to nginx, which serves it from the webroot:
+#    certbot --webroot then needs nothing stopped, and its renewals neither.
+#  - On a first install (HAProxy not configured yet), or when the webroot
+#    route does not answer, certbot answers the challenge itself
+#    (--standalone) and HAProxy is stopped for those few seconds.
+# A DNS-01 setup with the Cloudflare API is documented in the README.
 mkdir -p /var/www/html/nadia/.well-known/acme-challenge
 LE_EMAIL="admin@${domain}"
 LE_OK=0
-certbot_standalone() {
-  local extra="$1"
-  certbot certonly --standalone --preferred-challenges http \
+certbot_issue() {
+  local how="$1" extra="$2"
+  # shellcheck disable=SC2086 # $how and $extra hold several arguments
+  certbot certonly $how --preferred-challenges http \
     --agree-tos --email "$LE_EMAIL" -d "$domain" $extra \
     --non-interactive --keep-until-expiring >>/var/log/ssh-only-certbot.log 2>&1
 }
+le_webroot_ready() {
+  systemctl is-active --quiet haproxy 2>/dev/null && systemctl is-active --quiet nginx 2>/dev/null &&
+    grep -qs 'is_acme req.payload(0,0)' /etc/haproxy/haproxy.cfg
+}
 
 if openssl x509 -noout -checkend 2592000 -in "/etc/letsencrypt/live/${domain}/fullchain.pem" >/dev/null 2>&1; then
-  # A re-run must not stop HAProxy, dropping every customer, for a
-  # certificate that is still good.
+  # A re-run must not touch a certificate that is still good.
   print_success "Let's Encrypt certificate for ${domain} is valid for 30+ days; keeping it."
   LE_OK=1
 else
-  # Was HAProxy running before? Only stop what is actually holding port 80.
-  HAPROXY_WAS_ACTIVE=0
-  systemctl is-active --quiet haproxy 2>/dev/null && HAPROXY_WAS_ACTIVE=1
-  if (( HAPROXY_WAS_ACTIVE == 1 )); then
-    print_info "Freeing port 80 for the ACME challenge (HAProxy stops for a few seconds)..."
-    systemctl stop haproxy
+  if le_webroot_ready; then
+    print_info "Requesting the certificate through nginx's webroot (nothing is stopped)..."
+    if certbot_issue "--webroot -w /var/www/html/nadia" "" ||
+       certbot_issue "--webroot -w /var/www/html/nadia" "-d www.${domain}"; then
+      LE_OK=1
+    fi
   fi
-  if certbot_standalone "" || certbot_standalone "-d www.${domain}"; then
-    LE_OK=1
-  fi
-  if (( HAPROXY_WAS_ACTIVE == 1 )); then
-    systemctl start haproxy
-    sleep 2
-    if ss -tlnH 2>/dev/null | grep -qE '[:.]443([[:space:]]|$)'; then
-      print_success "HAProxy back on 80/443."
-    else
-      print_error "HAProxy did not come back on 443."
-      print_warn "Check: systemctl status haproxy --no-pager -l"
+  if [[ "$LE_OK" -eq 0 ]]; then
+    # Was HAProxy running before? Only stop what is actually holding port 80.
+    HAPROXY_WAS_ACTIVE=0
+    systemctl is-active --quiet haproxy 2>/dev/null && HAPROXY_WAS_ACTIVE=1
+    if (( HAPROXY_WAS_ACTIVE == 1 )); then
+      print_info "Freeing port 80 for the ACME challenge (HAProxy stops for a few seconds)..."
+      # If this session dies while HAProxy is down (the admin may be
+      # connected through it), bring it back in 3 minutes anyway.
+      systemd-run --quiet --unit=ssh-only-haproxy-guard --on-active=180 \
+        /bin/systemctl start haproxy >/dev/null 2>&1
+      systemctl stop haproxy
+    fi
+    if certbot_issue "--standalone" "" || certbot_issue "--standalone" "-d www.${domain}"; then
+      LE_OK=1
+    fi
+    if (( HAPROXY_WAS_ACTIVE == 1 )); then
+      systemctl start haproxy
+      systemctl stop ssh-only-haproxy-guard.timer >/dev/null 2>&1
+      sleep 2
+      if ss -tlnH 2>/dev/null | grep -qE '[:.]443([[:space:]]|$)'; then
+        print_success "HAProxy back on 80/443."
+      else
+        print_error "HAProxy did not come back on 443."
+        print_warn "Check: systemctl status haproxy --no-pager -l"
+      fi
     fi
   fi
 fi
@@ -1160,6 +1196,10 @@ fi
 # for standalone renewals. Without these the HAProxy copy expired at day 90.
 /usr/local/sbin/cert-deploy --hooks >/dev/null 2>&1 || print_warn "Could not write the certbot renewal hooks."
 if [[ "$LE_OK" -eq 1 ]]; then
+  # certbot runs the deploy hook on renewals only, not on certonly: install
+  # this certificate into HAProxy now (a re-run that skips the HAProxy step
+  # kept serving the old or self-signed one).
+  /usr/local/sbin/cert-deploy >/dev/null 2>&1 || true
   print_success "Let's Encrypt certificate obtained."
 else
   print_info "certbot did not finish; see /var/log/ssh-only-certbot.log"
@@ -1315,16 +1355,9 @@ server {
         autoindex on;
     }
 
-    # Static files for an HTTP-01 challenge. Note: on this stack the challenge
-    # does NOT arrive here. HAProxy owns port 80, its use_backend nginx_http
-    # rules do not take effect (verified on HAProxy 3.0.11, see the note in
-    # the http_in frontend), and Let's Encrypt validates HTTP-01 on port 80
-    # only. The certificate is therefore issued with certbot --standalone
-    # while HAProxy is stopped for a few seconds.
-    # This location is kept because it makes the challenge files reachable
-    # whenever nginx does receive them (a future routing change, or anyone
-    # testing through port 81 directly), and because location / below has no
-    # other static file handling.
+    # Static files for an HTTP-01 challenge: HAProxy sends
+    # /.well-known/acme-challenge/ on port 80 here, so certbot --webroot
+    # issues and renews certificates without stopping anything.
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/html/nadia;
         default_type "text/plain";
@@ -1389,8 +1422,6 @@ haproxy_install_logic() {
   cp -f /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.bak-hap 2>/dev/null
 
   # Derive the SNI names served by this host (apex + www).
-  local sni_main="$domain"
-  local sni_www="www.${domain}"
 
   cat >/etc/haproxy/haproxy.cfg <<EOF
 global
@@ -1416,27 +1447,14 @@ frontend http_in
     bind *:8880
     mode tcp
     tcp-request inspect-delay 500ms
-    acl is_acme req.payload(0,512)  -m sub /.well-known/acme-challenge/
-    acl is_api  req.payload(0,1024) -m sub /api/
-
-    # KNOWN LIMITATION, verified on a live HAProxy 3.0.11: in TCP mode an
-    # unchained "tcp-request content accept" ends inspection for that
-    # connection, and haproxy also warns that a tcp-request rule seen after a
-    # use_backend rule is still processed first. Either way the rules below
-    # never win, so port 80 always lands on default_backend (the WS engine).
-    # Consequence: /.well-known/acme-challenge/ is answered by the WS engine,
-    # NOT by nginx. Let's Encrypt validates HTTP-01 on port 80 only (the port
-    # cannot be moved), so issuance has to free port 80 for a few seconds:
-    #   systemctl stop haproxy
-    #   certbot certonly --standalone -d <domain>
-    #   systemctl start haproxy
-    # That is what the installer does. A Cloudflare DNS-01 setup avoids the
-    # interruption and is documented in the README.
-    # Left as is on purpose: rewriting this routing is a change in what clients
-    # reach, so it needs a live test of WS/HTTP/TLS rather than a blind edit.
     tcp-request content accept if { req.len gt 0 }
-    use_backend nginx_http if is_acme
-    use_backend nginx_http if is_api
+    # req.payload(0,0) is whatever has arrived. The old rules asked for a
+    # fixed length, req.payload(0,512), which never matched a request shorter
+    # than that, so ACME challenges used to reach the WS engine.
+    acl is_acme req.payload(0,0) -m beg "GET /.well-known/acme-challenge/" "HEAD /.well-known/acme-challenge/"
+    acl is_web  req.payload(0,0) -m beg "GET /nadia/" "HEAD /nadia/"
+    # nginx serves the ACME webroot and the OpenVPN profile downloads.
+    use_backend nginx_http if is_acme or is_web
     # Everything else (WebSocket, wild/odd payloads, blocking ISPs) goes
     # straight to the WS engine, bypassing nginx's strict HTTP parser.
     default_backend ssh_ws
@@ -1447,32 +1465,22 @@ frontend tls_in
     bind *:8443 ssl crt /etc/haproxy/haproxy.pem
     bind *:2083 ssl crt /etc/haproxy/haproxy.pem
     mode tcp
-    # 500ms is enough: a TLS ClientHello always arrives whole, and a long
-    # delay makes every connection feel slow to start.
+    # TLS is terminated here, so these rules see the decrypted stream. Start
+    # routing as soon as the client has sent anything: the old rules waited
+    # for a ClientHello that never comes after termination, which held every
+    # TLS connection for the full 500ms.
     tcp-request inspect-delay 500ms
-    tcp-request content accept if { req_ssl_hello_type 1 }
-    tcp-request content accept if WAIT_END
+    tcp-request content accept if { req.len gt 0 }
 
     # Direct SSH over TLS: the decrypted stream starts with "SSH-" -> Dropbear.
     # This is the "SSH SSL / SSH Direct" mode the VPN apps offer.
     acl is_direct_ssh req.payload(0,4) -m str SSH-
-    # ACME challenge and the REST API are served by nginx.
-    acl is_acme       req.payload(0,512)  -m sub /.well-known/acme-challenge/
-    acl is_api        req.payload(0,1024) -m sub /api/
-    # SNI routing: our own hostnames get the web/WS stack, anything else
-    # (any SNI the client invents) is tunnelled to SSH.
-    # Assumed to route our own hostnames to nginx. Same caveat as http_in:
-    # with the WS engine active the TLS stream is handled by it, so treat this
-    # rule as intent, not as verified behaviour.
-    acl sni_our_host  req_ssl_sni -i ${sni_main} ${sni_www}
-    # Fallback sniff for clients that do not send SNI.
-    acl is_http       req.payload(0,10) -m reg -i ^(GET|POST|HEAD|PUT|OPTIONS|DELETE|PATCH|TRACE|CONNECT)
+    acl is_web        req.payload(0,0) -m beg "GET /nadia/" "HEAD /nadia/"
 
     use_backend ssh_direct if is_direct_ssh
-    use_backend nginx_http if is_acme
-    use_backend nginx_http if is_api
-    use_backend nginx_http if sni_our_host
-    use_backend nginx_http if is_http
+    use_backend nginx_http if is_web
+    # Everything else goes to the WS engine, the same as on port 80: it takes
+    # any payload, while nginx answered "HTTP/69" and the like with 505.
     default_backend ssh_ws
 
 backend nginx_http
@@ -1713,8 +1721,9 @@ swap_install_logic() {
 
   if [ "$SWAP_SIZE_GB" -gt 0 ]; then
     echo -e "\e[32m[INFO]\e[0m RAM ${RAM_MB} MB -> creating ${SWAP_SIZE_GB}GB swapfile..."
-    swapoff -a >/dev/null 2>&1
-    sed -i '/swapfile/d' /etc/fstab >/dev/null 2>&1
+    # Only our own /swapfile: other swap (a partition, zram) stays as it is.
+    swapoff /swapfile >/dev/null 2>&1
+    sed -i '\#^/swapfile[[:space:]]#d' /etc/fstab >/dev/null 2>&1
     rm -f /swapfile >/dev/null 2>&1
 
     if command -v fallocate >/dev/null 2>&1; then
@@ -1747,6 +1756,46 @@ fi
 # Setup OpenVPN TCP
 WEB_DIR="/var/www/html/nadia/openvpn"
 EASYRSA_DIR="/etc/openvpn/easy-rsa"
+# OpenVPN logins go through PAM. The "login" service it used accepted root
+# and every system account, with no rate limit (fail2ban watches sshd only).
+# Its own service admits customer accounts only: uid 1000-59999 with a
+# nologin shell, refused before any password is checked.
+ovpn_pam_setup() {
+  cat >/etc/pam.d/openvpn <<'EOF'
+# Nadia VPN SSH Only: OpenVPN accepts customer accounts only.
+auth     optional   pam_faildelay.so delay=2000000
+auth     requisite  pam_succeed_if.so quiet uid >= 1000
+auth     requisite  pam_succeed_if.so quiet uid < 60000
+auth     requisite  pam_succeed_if.so quiet shell in /usr/sbin/nologin:/sbin/nologin
+@include common-auth
+account  requisite  pam_succeed_if.so quiet uid >= 1000
+@include common-account
+EOF
+  local f unit
+  for f in /etc/openvpn/server/server-tcp-1194.conf /etc/openvpn/server/server-udp-25000.conf; do
+    [[ -f "$f" ]] || continue
+    grep -q 'openvpn-plugin-auth-pam\.so login$' "$f" || continue
+    sed -i 's/\(openvpn-plugin-auth-pam\.so\) login$/\1 openvpn/' "$f"
+    unit="openvpn-server@$(basename "$f" .conf)"
+    systemctl is-active --quiet "$unit" && systemctl restart "$unit" >/dev/null 2>&1
+    print_success "OpenVPN ($(basename "$f" .conf)): customer accounts only."
+  done
+}
+
+# Domain changed on an existing install: point the client profiles at it.
+# Re-running ovpn_install_logic would rebuild the PKI (new CA and ta.key)
+# and break every profile customers already imported.
+ovpn_profiles_match() {
+  awk -v d="$domain" '$1 == "remote" && $2 == d { f = 1 } END { exit !f }' "$WEB_DIR/tcp.ovpn" 2>/dev/null
+}
+ovpn_update_remote() {
+  local f
+  for f in "$WEB_DIR/tcp.ovpn" "$WEB_DIR/udp.ovpn"; do
+    [[ -f "$f" ]] && sed -i -E "s/^remote [^ ]+ ([0-9]+)$/remote ${domain} \1/" "$f"
+  done
+  print_success "OpenVPN profiles now point at ${domain}."
+}
+
 ovpn_install_logic() {
   print_info "Installing OpenVPN TCP..."
   apt-get install -y openvpn easy-rsa iptables >/dev/null 2>&1
@@ -1796,7 +1845,7 @@ keepalive 10 120
 cipher AES-128-GCM
 data-ciphers AES-128-GCM:AES-256-GCM
 auth SHA256
-plugin $PLUGIN_PAM login
+plugin $PLUGIN_PAM openvpn
 verify-client-cert none
 username-as-common-name
 persist-key
@@ -1887,15 +1936,16 @@ EOF
   check_service "openvpn-server@server-udp-25000" || print_warn "OpenVPN UDP not active."
 }
 
-if [[ -f "/etc/openvpn/server/server-tcp-1194.conf" ]]; then
-  if grep -q "$domain" "$WEB_DIR/tcp.ovpn" 2>/dev/null; then
+if [[ -f "/etc/openvpn/server/server-tcp-1194.conf" && -f /etc/openvpn/server/ca.crt ]]; then
+  if ovpn_profiles_match; then
     echo -e "\e[32m[SKIP]\e[0m OpenVPN is already installed."
   else
-    ovpn_install_logic
+    ovpn_update_remote
   fi
 else
   ovpn_install_logic
 fi
+ovpn_pam_setup
 
 # --- SlowDNS (DNSTT, udp/53 + 5300) and UDP Custom (zivpn) ---
 # The README lists both as part of the stack, so they are installed here
@@ -2022,7 +2072,9 @@ udpcustom_auto_install() {
     # Random password: "zi", the ziVPN app's public default, let anyone use
     # the server. Change it in System -> 12.
     local zpass; zpass=$(tr -dc 'a-z0-9' </dev/urandom | head -c 10)
-    cat >/etc/zivpn/config.json <<EOF
+    # Created private: it will hold every customer's password.
+    ( umask 077
+      cat >/etc/zivpn/config.json <<EOF
 {
   "listen": ":${port}",
   "cert": "/etc/zivpn/zivpn.crt",
@@ -2031,6 +2083,7 @@ udpcustom_auto_install() {
   "auth": { "mode": "passwords", "config": ["${zpass}"] }
 }
 EOF
+    )
     chmod 600 /etc/zivpn/config.json
     print_info "UDP Custom password: ${zpass} (System -> 12 to change it)."
   else
@@ -2078,41 +2131,17 @@ slowdns_auto_install
 udpcustom_auto_install
 
 # --- Squid Proxy (3128) ---
-# Every address of this server: the only destinations Squid relays to.
-squid_self_ips() {
-  { hostname -I 2>/dev/null; cat /root/.ip 2>/dev/null; } | tr ' ' '\n' \
-    | grep -E '^[0-9A-Fa-f.:]+$' | sort -u | tr '\n' ' ' | sed 's/ $//'
-}
-
 # Customers use 3128 to reach the SSH services on THIS server (payloads).
-# The old "acl nadia_all src all" made it an open proxy: anyone could relay
-# web traffic through the server's IP and get it blacklisted.
-squid_write_rules() {
-  local ips; ips=$(squid_self_ips); [[ -z "$ips" ]] && ips="127.0.0.1"
-  cat >/etc/squid/conf.d/nadia.conf <<SQ
-# Nadia VPN SSH Only: relay only to this server (SSH payloads), never to
-# the rest of the internet. Login mode: menu -> System -> Security Hardening.
-http_port 3128
-acl nadia_self dst ${ips}
-http_access allow nadia_self
-http_access deny all
-SQ
-}
-
+# squid-rules (scripts/system/squid-rules.sh) writes the rules: this server's
+# own addresses and customer ports only. The old "acl nadia_all src all" made
+# it an open proxy that anyone could relay web traffic through.
 squid_install_logic() {
   print_info "Installing Squid proxy (3128)..."
   apt-get install -y squid >/dev/null 2>&1
   [[ -f /etc/squid/squid.conf ]] && cp -f /etc/squid/squid.conf /etc/squid/squid.conf.bak-nadia 2>/dev/null
 
   # Listen on 3128, keeping the rest of the default file intact.
-  if [[ -d /etc/squid/conf.d ]]; then
-    squid_write_rules
-  else
-    # older layouts: prepend our lines to the main file
-    sed -i "1i http_port 3128\nacl nadia_self dst $(squid_self_ips)\nhttp_access allow nadia_self" /etc/squid/squid.conf 2>/dev/null
-  fi
-
-  if squid -k parse >/dev/null 2>&1; then
+  if /usr/local/sbin/squid-rules open; then
     systemctl enable squid >/dev/null 2>&1
     systemctl restart squid >/dev/null 2>&1
     ensure_enabled squid
@@ -2126,20 +2155,9 @@ squid_install_logic() {
 }
 
 if systemctl is-active squid &>/dev/null; then
-  # Close an open proxy left by an older install; login mode is kept.
-  if grep -qs "nadia_all" /etc/squid/conf.d/nadia.conf; then
-    cp -f /etc/squid/conf.d/nadia.conf /etc/squid/nadia.conf.bak-open
-    squid_write_rules
-    if squid -k parse >/dev/null 2>&1 && squid -k reconfigure >/dev/null 2>&1; then
-      print_success "Squid: open proxy closed (3128 now relays to this server only)."
-      rm -f /etc/squid/nadia.conf.bak-open
-    else
-      mv -f /etc/squid/nadia.conf.bak-open /etc/squid/conf.d/nadia.conf
-      print_warn "Squid: could not apply the restricted config; left as it was."
-    fi
-  else
-    print_success "Squid proxy already running."
-  fi
+  # Rewrite the rules (closes an open proxy left by an older install and adds
+  # the port limit); login mode is kept. Connected clients stay connected.
+  /usr/local/sbin/squid-rules || print_warn "Squid: rules left as they were."
 else
   squid_install_logic
 fi

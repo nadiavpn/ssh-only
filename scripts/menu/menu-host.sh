@@ -28,21 +28,47 @@ cert() {
         err "No valid domain is set; change it first (option 1)."
         ui_back; menu; exit 0
     fi
-    warn "Ports 80/443 stop for a few seconds; connected customers reconnect."
-    read -rp " Continue? (y/N): " c
-    [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; sleep 1; menu; exit 0; }
 
     command -v certbot >/dev/null 2>&1 || apt-get install -y certbot >/dev/null 2>&1
     /usr/local/sbin/cert-deploy --hooks >/dev/null 2>&1
+    local webroot=/var/www/html/nadia rc=1 c
+    local -a common=(--preferred-challenges http -d "$domain" --agree-tos
+                     --email "admin@${domain}" --non-interactive --keep-until-expiring)
 
-    info "Requesting a certificate for ${domain}..."
-    local was_active=0 rc=0
-    systemctl is-active --quiet haproxy && was_active=1
-    (( was_active )) && systemctl stop haproxy
-    certbot certonly --standalone --preferred-challenges http -d "$domain" \
-        --agree-tos --email "admin@${domain}" --non-interactive \
-        --keep-until-expiring >>/var/log/ssh-only-certbot.log 2>&1 || rc=$?
-    (( was_active )) && systemctl start haproxy
+    # HAProxy sends /.well-known/acme-challenge/ on port 80 to nginx, which
+    # serves it from the webroot: nothing has to stop, now or at renewal.
+    if systemctl is-active --quiet haproxy && systemctl is-active --quiet nginx &&
+       grep -qs 'is_acme req.payload(0,0)' /etc/haproxy/haproxy.cfg; then
+        info "Requesting a certificate for ${domain} (customers stay connected)..."
+        mkdir -p "${webroot}/.well-known/acme-challenge"
+        certbot certonly --webroot -w "$webroot" "${common[@]}" \
+            >>/var/log/ssh-only-certbot.log 2>&1 && rc=0
+    fi
+
+    # Fallback: certbot answers the challenge itself, which needs port 80.
+    if (( rc != 0 )); then
+        warn "The webroot check did not pass. Trying standalone instead:"
+        warn "ports 80/443 stop for a few seconds; connected customers reconnect."
+        read -rp " Continue? (y/N): " c
+        [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; sleep 1; menu; exit 0; }
+        local was_active=0
+        systemctl is-active --quiet haproxy && was_active=1
+        if (( was_active )); then
+            # Bring HAProxy back in 3 minutes even if this session dies.
+            systemd-run --quiet --unit=ssh-only-haproxy-guard --on-active=180 \
+                /bin/systemctl start haproxy >/dev/null 2>&1
+            systemctl stop haproxy
+        fi
+        rc=0
+        certbot certonly --standalone "${common[@]}" \
+            >>/var/log/ssh-only-certbot.log 2>&1 || rc=$?
+        if (( was_active )); then
+            systemctl start haproxy
+            systemctl stop ssh-only-haproxy-guard.timer >/dev/null 2>&1
+            systemctl is-active --quiet haproxy ||
+                err "HAProxy did not come back: systemctl status haproxy --no-pager -l"
+        fi
+    fi
 
     if (( rc == 0 )); then
         /usr/local/sbin/cert-deploy
@@ -51,11 +77,41 @@ cert() {
         tail -n 6 /var/log/ssh-only-certbot.log 2>/dev/null | sed 's/^/    /'
         info "Check that ${domain} points to this server and that port 80 is reachable."
     fi
-    if (( was_active )) && ! systemctl is-active --quiet haproxy; then
-        err "HAProxy did not come back: systemctl status haproxy --no-pager -l"
-    fi
     ui_back
     menu
+}
+
+# Point nginx's server_name and the OpenVPN downloads at the new name:
+# host_apply OLD NEW. HAProxy routes by payload, not by name, so it needs no
+# change. If nginx rejects the result its config is put back, nothing is
+# reloaded, and the domain file is not written.
+host_apply() {
+    local old="$1" new="$2" ng=/etc/nginx/nadia.conf f
+    if [[ -f "$ng" ]]; then
+        cp -f "$ng" "${ng}.bak-host"
+        sed -i -E "s|^([[:space:]]*server_name)[[:space:]].*;|\1 ${new} www.${new};|" "$ng"
+        if ! nginx -t >/dev/null 2>&1; then
+            mv -f "${ng}.bak-host" "$ng"; warn "nginx rejected the change."; return 1
+        fi
+        rm -f "${ng}.bak-host"
+        systemctl reload nginx 2>/dev/null
+    fi
+    echo "$new" > "${AS_DOMAIN_FILE}"
+
+    # The .ovpn profiles customers download name the server in "remote".
+    # Only the old domain, matched whole, is replaced (both are checked by
+    # valid_domain, so they hold no sed metacharacters except dots).
+    if valid_domain "$old"; then
+        for f in /var/www/html/nadia/openvpn/tcp.ovpn /var/www/html/nadia/openvpn/udp.ovpn; do
+            [[ -f "$f" ]] || continue
+            sed -i -E "s|^remote[[:space:]]+${old//./\\.}([[:space:]]+[0-9]+)[[:space:]]*$|remote ${new}\1|" "$f"
+            grep -qE "^remote[[:space:]]+${new//./\\.}[[:space:]]" "$f" \
+                || warn "$(basename "$f"): its remote line is not ${old}; update it by hand."
+        done
+    else
+        warn "Old domain unknown: check the remote line in /var/www/html/nadia/openvpn/*.ovpn."
+    fi
+    return 0
 }
 
 addhost() {
@@ -80,23 +136,13 @@ addhost() {
         read -n 1 -s -r -p " Press any key to return..."
         menu; exit 0
     fi
-    echo "$host" > "${AS_DOMAIN_FILE}"
-
-    # Point nginx and HAProxy's SNI rule at the new name, keeping the old
-    # files if the result does not validate.
-    if [[ -f /etc/nginx/nadia.conf ]]; then
-        cp -f /etc/nginx/nadia.conf /etc/nginx/nadia.conf.bak-host
-        sed -i -E "s|^([[:space:]]*server_name)[[:space:]].*;|\1 ${host} www.${host};|" /etc/nginx/nadia.conf
-        if nginx -t >/dev/null 2>&1; then systemctl reload nginx 2>/dev/null
-        else mv -f /etc/nginx/nadia.conf.bak-host /etc/nginx/nadia.conf; warn "nginx rejected the change; kept the old server_name."; fi
-        rm -f /etc/nginx/nadia.conf.bak-host
-    fi
-    if [[ -f /etc/haproxy/haproxy.cfg ]]; then
-        cp -f /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.bak-host
-        sed -i -E "s|^([[:space:]]*acl sni_our_host[[:space:]]+req_ssl_sni -i).*|\1 ${host} www.${host}|" /etc/haproxy/haproxy.cfg
-        if haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1; then systemctl reload haproxy 2>/dev/null
-        else mv -f /etc/haproxy/haproxy.cfg.bak-host /etc/haproxy/haproxy.cfg; warn "HAProxy rejected the change; kept the old SNI rule."; fi
-        rm -f /etc/haproxy/haproxy.cfg.bak-host
+    local old; old=$(cat "${AS_DOMAIN_FILE}" 2>/dev/null)
+    if [[ "$host" == "$old" ]]; then
+        info "${host} is already the domain."
+    elif ! host_apply "$old" "$host"; then
+        err "Domain not changed; nginx keeps ${old:-its current name}."
+        read -n 1 -s -r -p " Press any key to return..."
+        menu; exit 0
     fi
     ok "Domain set to ${host}."
     ui_rule
@@ -118,7 +164,7 @@ menu1() {
     case $ope in
         1) addhost ;;
         2) cert ;;
-        0|x|X) menu ;;
+        0|x|X) menu ; exit 0 ;;
         *) clear ; menu1 ;;
     esac
 }

@@ -16,6 +16,18 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+# The uninstaller stops Dropbear, HAProxy and the WS engine and removes the
+# extra sshd ports. Run from a session on one of those, it would cut its own
+# connection half-way, or leave the admin unable to log back in.
+_session_port="${SSH_CONNECTION##* }"
+case "$_session_port" in
+    ""|22) ;;
+    *)
+        echo -e "\e[31mYou are connected on port ${_session_port}, which this uninstaller stops or removes.\e[0m"
+        echo "Log in on port 22 (or the provider's console) and run it from there."
+        exit 1 ;;
+esac
+
 echo -e "\e[31mWARNING: This removes ALL Nadia VPN SSH Only configs, accounts, and database!\e[0m"
 read -rp "Type 'yes' to proceed: " confirm
 if [[ "$confirm" != "yes" ]]; then
@@ -85,6 +97,14 @@ if [[ -f /etc/ssh/sshd_config ]]; then
     systemctl daemon-reload
     systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
     echo "  sshd_config cleaned (Banner + extra ports), port 22 kept."
+    # The installer also turned on root and password logins. Turning them off
+    # here could lock out an admin who has no key, so it is left to them.
+    if [[ -f /etc/ssh/sshd_config.ssh-only.bak ]]; then
+        echo "  Root/password login is still allowed. Your pre-install settings:"
+        grep -E '^[[:space:]]*#?[[:space:]]*(PermitRootLogin|PasswordAuthentication)[[:space:]]' \
+            /etc/ssh/sshd_config.ssh-only.bak | sed 's/^/      /'
+        echo "  (full copy: /etc/ssh/sshd_config.ssh-only.bak)"
+    fi
 fi
 rm -rf /etc/slowdns
 rm -rf /etc/badvpn
@@ -98,7 +118,8 @@ echo "[4/8] Removing management scripts and libraries..."
 rm -rf /usr/local/sbin/lib
 for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     add-ssh trial-ssh delete-ssh renew-ssh recovery-ssh cek-ssh config-ssh list-ssh limit-ip-ssh \
-    add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall menu-udpcustom menu-banner menu-wildhttp menu-hardening diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
+    add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall menu-udpcustom menu-banner menu-wildhttp menu-hardening diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall \
+    cek-user cert-deploy expire-all net-guard zivpn-sync squid-rules; do
     rm -f "/usr/local/sbin/$cmd"
 done
 
@@ -116,6 +137,8 @@ if [[ -f /etc/ssh-only/ssh.db ]] && command -v sqlite3 >/dev/null 2>&1; then
 fi
 
 echo "[6/8] Removing configs, database, and directories..."
+# Read before /etc/ssh-only goes: was systemd-resolved in use before install?
+_resolved_was=$(cat /etc/ssh-only/resolved-was-enabled 2>/dev/null)
 rm -rf /etc/ssh-only
 rm -f  /etc/nginx/nadia.conf
 if [[ -f /etc/nginx/nginx.conf ]] && grep -q "nadia.conf" /etc/nginx/nginx.conf; then
@@ -130,10 +153,29 @@ if [[ -f /etc/nginx/nginx.conf ]] && grep -q "nadia.conf" /etc/nginx/nginx.conf;
 fi
 rm -f  /etc/haproxy/haproxy.cfg
 rm -f  /etc/haproxy/haproxy.pem
-rm -rf /root/.acme.sh 2>/dev/null
 rm -rf /etc/dropbear
-rm -rf /etc/openvpn
+# Only what the installer put under /etc/openvpn: the package's own files and
+# any configs of the admin's stay.
+rm -rf /etc/openvpn/easy-rsa
+rm -f  /etc/openvpn/server/{ca.crt,dh.pem,server.crt,server.key,ta.key} \
+       /etc/openvpn/server/server-tcp-1194.conf /etc/openvpn/server/server-udp-25000.conf \
+       /etc/openvpn/server/openvpn-status-tcp.log /etc/openvpn/server/openvpn-status-udp.log
+rm -f  /etc/pam.d/openvpn
 rm -rf /var/www/html/nadia
+# Settings the installer changed system-wide.
+rm -f /etc/sysctl.d/99-ssh-only.conf /etc/sysctl.d/99-ssh-only-swap.conf
+sysctl --system >/dev/null 2>&1
+if [[ -f /etc/NetworkManager/conf.d/90-dns-none.conf ]]; then
+    rm -f /etc/NetworkManager/conf.d/90-dns-none.conf
+    systemctl restart NetworkManager >/dev/null 2>&1
+fi
+if [[ "$_resolved_was" == enabled ]] && systemctl cat systemd-resolved >/dev/null 2>&1; then
+    systemctl enable --now systemd-resolved >/dev/null 2>&1
+    if systemctl is-active --quiet systemd-resolved && [[ -e /run/systemd/resolve/stub-resolv.conf ]]; then
+        ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+        echo "  systemd-resolved re-enabled (it was in use before the install)."
+    fi
+fi
 
 echo "[7/8] Cleaning up crontab and profile..."
 # Match only our commands: "/ backup/" also deleted the admin's own jobs.
@@ -161,7 +203,7 @@ if [[ -f /swapfile ]]; then
     read -rp "Remove /swapfile too? (y/N): " rmswap
     if [[ "$rmswap" =~ ^[Yy]$ ]]; then
         swapoff /swapfile 2>/dev/null
-        sed -i '/swapfile/d' /etc/fstab 2>/dev/null
+        sed -i '\#^/swapfile[[:space:]]#d' /etc/fstab 2>/dev/null
         rm -f /swapfile
         echo "  Swap removed."
     fi
@@ -191,7 +233,8 @@ rm -f /etc/nftables.d/ssh-only-filter.nft /etc/nftables.d/ssh-only-nat.nft 2>/de
 # net-guard's own table and service.
 systemctl disable --now net-guard.service 2>/dev/null
 nft delete table inet ssh_only_guard 2>/dev/null
-rm -f /etc/systemd/system/net-guard.service
+rm -f /etc/systemd/system/net-guard.service /etc/systemd/system/nftables.service.d/ssh-only-net-guard.conf
+rmdir /etc/systemd/system/nftables.service.d 2>/dev/null
 systemctl daemon-reload 2>/dev/null
 # nftables.service is NOT stopped: its ExecStop flushes the whole ruleset,
 # fail2ban's and the provider's rules included.
