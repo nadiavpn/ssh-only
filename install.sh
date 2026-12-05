@@ -318,7 +318,7 @@ sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/g' sshd_config
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' sshd_config
 
 # Keepalive: stops long-lived tunnels from being dropped by NAT/idle timeouts.
-# Same values the risqinf/sshws project uses.
+# Same values the nadiavpn/sshws project uses.
 grep -qE '^ClientAliveInterval' sshd_config || echo 'ClientAliveInterval 30' >>sshd_config
 grep -qE '^ClientAliveCountMax'  sshd_config || echo 'ClientAliveCountMax 3'  >>sshd_config
 grep -qE '^TCPKeepAlive'         sshd_config || echo 'TCPKeepAlive yes'       >>sshd_config
@@ -845,6 +845,11 @@ sshws_install_logic() {
   esac
   asset="ssh-ws-${SSHWS_VERSION}-${arch}.tar.gz"
 
+  # Upstream fallback engine (Go). This is the only URL in the project that
+  # still points at another owner: there is no nadiavpn mirror of
+  # websocket-proxy yet, so rewriting it here would make the fallback download
+  # fail. Create nadiavpn/websocket-proxy with the same release assets first,
+  # then change this line.
   local base="https://github.com/risqinf/websocket-proxy/releases/download/${SSHWS_VERSION}"
   local tmp
   tmp="$(mktemp -d)"
@@ -914,7 +919,7 @@ else
   sshws_install_logic
 fi
 
-# --- Wild-HTTP engine (pure-C ssh-ws from risqinf/sshws) ---
+# --- Wild-HTTP engine (pure-C ssh-ws from nadiavpn/sshws) ---
 # Accepts any method, path and HTTP version (e.g. 'GET /cdn-cgi/trace HTTP/69')
 # and always answers 200 OK / 101, which is what makes odd payloads and picky
 # ISPs work. amd64 only. The Go engine is kept for instant rollback.
@@ -932,7 +937,7 @@ wildhttp_install_logic() {
   apt-get install -y libidn2-0 >/dev/null 2>&1
 
   local tmp; tmp=$(mktemp)
-  if ! curl -fsSL "https://raw.githubusercontent.com/risqinf/sshws/main/bin/amd64/ssh-ws" -o "$tmp"; then
+  if ! curl -fsSL "https://raw.githubusercontent.com/nadiavpn/sshws/main/bin/amd64/ssh-ws" -o "$tmp"; then
     print_warn "Could not download the wild-HTTP engine; keeping the stock one."
     rm -f "$tmp"; return 0
   fi

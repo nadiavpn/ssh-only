@@ -135,7 +135,7 @@ diag() {
   ui_rule
 
   ui_label "FILE PENTING"
-  for f in /etc/nginx/nadia.conf /etc/nginx/risqinf.conf /etc/haproxy/haproxy.pem \
+  for f in /etc/nginx/nadia.conf /etc/haproxy/haproxy.pem \
            /etc/ssh-only/xray.crt /etc/ssh-only/xray.key /etc/ssh-only/ssh.db; do
     if [[ -e "$f" ]]; then printf " ${GREEN}[ ADA ]${NC} %s\n" "$f"
     else printf " ${RED}[HILANG]${NC} %s\n" "$f"; fi

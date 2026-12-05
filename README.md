@@ -157,9 +157,14 @@ The default WS engine is nginx + `ssh-ws` (Go). It only accepts real
 WebSocket upgrades, so an odd payload such as `GET /cdn-cgi/trace HTTP/69`
 is rejected.
 
-The repository `risqinf/sshws` uses a pure-C `ssh-ws` that accepts **any**
+The repository `nadiavpn/sshws` carries a pure-C `ssh-ws` that accepts **any**
 method, path and HTTP version and answers 200 OK / 101. It is glibc x86_64
 (not musl), so it runs on Debian/Ubuntu.
+
+Engine versions: `nadiavpn/sshws` holds v1.4.0 while the upstream project it
+was forked from shipped v1.3.1. The installer pulls the `nadiavpn` build, and
+`menu` -> `5` -> `15` (Mesin WS) shows and can swap the active engine, keeping
+the Go engine on disk for rollback.
 
 It is installed **automatically by the installer** (amd64 hosts): the Go engine
 is kept as `/usr/local/bin/ssh-ws.go`, and if the C binary fails to start the

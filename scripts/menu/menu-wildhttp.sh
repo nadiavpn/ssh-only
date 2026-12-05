@@ -2,13 +2,13 @@
 # ========================================================
 # Project: Nadia VPN SSH Only
 # Description: Wild-HTTP engine option (accepts any payload, replies 200 OK)
-#              Uses the pure-C ssh-ws from risqinf/sshws, amd64 only.
+#              Uses the pure-C ssh-ws from nadiavpn/sshws, amd64 only.
 # License: Apache License 2.0 (see LICENSE file)
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 require_root
 
-WH_URL="https://raw.githubusercontent.com/risqinf/sshws/main/bin/amd64/ssh-ws"
+WH_URL="https://raw.githubusercontent.com/nadiavpn/sshws/main/bin/amd64/ssh-ws"
 WH_BIN="/usr/local/bin/ssh-ws"
 WH_GO_BAK="/usr/local/bin/ssh-ws.go"
 WH_WILD_BAK="/usr/local/bin/ssh-ws.wild"
@@ -27,8 +27,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
-ExecStart=/usr/local/bin/ssh-ws -b 0.0.0.0 -p 8888 -t 127.0.0.1:109 \
-  -logs /var/log/ssh-ws.log --auth-log /var/log/auth.log --api-port 8081
+ExecStart=/usr/local/bin/ssh-ws -b 0.0.0.0 -p 8888 -t 127.0.0.1:109 -logs /var/log/ssh-ws.log --auth-log /var/log/auth.log --api-port 8081
 Restart=always
 RestartSec=5
 LimitNOFILE=1000000
@@ -48,7 +47,7 @@ wh_state() {
 wh_install() {
   clear
   ui_header "PASANG MESIN WILD-HTTP (C)"
-  warn "Biner ini dari repo pihak ketiga (risqinf/sshws) dan berjalan sebagai root."
+  warn "Biner ini dari repo nadiavpn/sshws dan berjalan sebagai root."
   warn "Hanya tersedia untuk amd64. Jangan lanjut kalau Anda tidak mempercayainya."
   ui_rule
   ui_kv "Mesin sekarang" "$(wh_state)"
@@ -67,7 +66,7 @@ wh_install() {
   read -rp " Lanjut pasang? (y/N): " c
   [[ "$c" =~ ^[Yy]$ ]] || { info "Dibatalkan."; sleep 1; return 0; }
 
-  info "Mengunduh biner (~1.3 MB)..."
+  info "Mengunduh biner dari $WH_URL ..."
   local tmp; tmp=$(mktemp)
   if ! curl -fsSL "$WH_URL" -o "$tmp"; then
     err "Gagal mengunduh dari GitHub."; rm -f "$tmp"; ui_back; return 1
