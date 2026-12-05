@@ -149,9 +149,8 @@ fi
 print_info "Installing core dependencies..."
 apt-get install -y --no-install-recommends \
   wget curl openssl sudo binutils coreutils gnupg bc vnstat htop lsof jq \
-  sqlite3 tar gzip zip unzip xz-utils python3 ruby ruby-dev build-essential \
+  sqlite3 tar gzip zip unzip xz-utils python3 iproute2 \
   ca-certificates socat dnsutils net-tools >/dev/null 2>&1
-gem install lolcat >/dev/null 2>&1 || true
 
 systemctl enable vnstat --now >/dev/null 2>&1
 systemctl restart vnstat >/dev/null 2>&1
@@ -986,8 +985,6 @@ else
   swap_install_logic
 fi
 
-curl https://rclone.org/install.sh | bash >/dev/null 2>&1
-
 # Setup OpenVPN TCP
 WEB_DIR="/var/www/html/nadia/openvpn"
 EASYRSA_DIR="/etc/openvpn/easy-rsa"
@@ -1088,9 +1085,13 @@ EOF
   print_warn "if your VPS firewall does not do it: iptables -t nat -A POSTROUTING -s 10.9.0.0/24 -o eth0 -j MASQUERADE"
 
   # --- OpenVPN UDP on 25000 (same keys, separate instance) ---
+  # TCP_NODELAY and the "push socket-flags" line only make sense for proto tcp;
+  # sending them to a UDP server is invalid, so they are stripped here.
   sed -e 's/^proto tcp$/proto udp/' \
       -e 's/^port 1194$/port 25000/' \
       -e 's/openvpn-status-tcp.log/openvpn-status-udp.log/' \
+      -e '/^socket-flags /d' \
+      -e '/^push "socket-flags /d' \
       /etc/openvpn/server/server-tcp-1194.conf \
       >/etc/openvpn/server/server-udp-25000.conf
 
