@@ -1970,8 +1970,8 @@ slowdns_auto_install() {
   # Units written by older versions passed "-udp :53 -udp :5300"; dnstt-server
   # keeps only the last -udp, so it never listened on 53. Bind PORT only;
   # net-guard redirects PORT2 to it.
-  if grep -q -- '-udp :${PORT} -udp :${PORT2}' /etc/systemd/system/slowdns.service; then
-    sed -i 's/ -udp :${PORT2}//' /etc/systemd/system/slowdns.service
+  if grep -qF -- '-udp :${PORT} -udp :${PORT2}' /etc/systemd/system/slowdns.service; then
+    sed -i 's/ -udp :\${PORT2}//' /etc/systemd/system/slowdns.service
     systemctl daemon-reload
   fi
 
