@@ -165,6 +165,7 @@ Main menu:
 | 7 | Dropbear Manager |
 | 8 | Domain & Certificate |
 | 9 | SlowDNS (SSH over DNS) |
+| 00 | Banner SSH (/etc/issue.net) |
 
 System menu (`5`):
 
@@ -181,8 +182,10 @@ System menu (`5`):
 | 9 | SlowDNS |
 | 10 | Cache / Log Cleaner |
 | 11 | Update Script (scripts only, no reinstall) |
-| 12 | Reinstall Script (re-run the full installer) |
-| 13 | Uninstall Script |
+| 12 | UDP Custom (ziVPN) |
+| 13 | Banner SSH |
+| 14 | Reinstall Script (re-run the full installer) |
+| 15 | Uninstall Script |
 
 If a VPN client cannot connect, run `menu` -> `5` -> `7` first: that screen shows
 which service is down or which port is not listening.

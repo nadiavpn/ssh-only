@@ -22,8 +22,9 @@ menu_system() {
     ui_opt 10 "Cache / Log Cleaner"
     ui_opt 11 "Update Script"
     ui_opt 12 "UDP Custom (ziVPN)"
-    ui_opt 13 "Reinstall Script"
-    ui_opt 14 "Uninstall Script"
+    ui_opt 13 "Banner SSH"
+    ui_opt 14 "Reinstall Script"
+    ui_opt 15 "Uninstall Script"
     ui_rule
     ui_opt 0 "Back to Main Menu"
     ui_foot
@@ -41,8 +42,9 @@ menu_system() {
         10) clear ; clean ;;
         11) clear ; menu-update ;;
         12) clear ; menu-udpcustom ;;
-        13) clear ; menu-reinstall ;;
-        14) clear ; uninstall ;;
+        13) clear ; menu-banner ;;
+        14) clear ; menu-reinstall ;;
+        15) clear ; uninstall ;;
         0|x|X) clear ; menu ;;
         *) err "Invalid option."; sleep 1; menu_system ;;
     esac

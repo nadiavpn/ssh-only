@@ -178,6 +178,8 @@ cp -f sshd_config "sshd_config.bak-ssh-only" 2>/dev/null
 sed -i 's/#Port 22/Port 22/g' sshd_config
 sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/g' sshd_config
 sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/g' sshd_config
+# serve the same banner on OpenSSH (Dropbear already uses -b /etc/issue.net)
+grep -qE '^Banner[[:space:]]' sshd_config || echo "Banner /etc/issue.net" >>sshd_config
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' sshd_config
 
 # Extra SSH ports. Ports 80 and 443 are NOT listed because HAProxy already
@@ -412,6 +414,30 @@ EOF
   mkdir -p /etc/dropbear
   [ -f /etc/dropbear/dropbear_rsa_host_key ] || dropbearkey -t rsa -f /etc/dropbear/dropbear_rsa_host_key >/dev/null 2>&1
   cat >/etc/issue.net <<'ISSUE_EOF'
+<p>
+<font color="#00FF88"><b>━━━━━━━━━━━━━━━━━━━━━</b></font><br>
+<b><font color="#00FF66">🇲🇨 TERHUBUNG KE SERVER 🇲🇨</font></b><br>
+<font color="#00FF88"><b>━━━━━━━━━━━━━━━━━━━━━</b></font><br>
+<br>
+<small><font color="#FFA500">⚡ <b>KONEKSI LEMOT / SERING DC?</b> ⚡</font></small><br>
+<font color="#444444"><small>Upgrade ke akun VIP Premium<br>agar full speed &amp; stabil!</small></font><br>
+<br>
+<font color="#00D2FF">👥 <b>Grup Diskusi Telegram:</b></font><br>
+<small>👉 <b>https://t.me/Nadia_Store_Chat</b></small><br>
+<br>
+<font color="#00D2FF">📢 <b>Channel Info &amp; Update:</b></font><br>
+<small>👉 <b>https://t.me/channel_Nadia_Store</b></small><br>
+<br>
+<font color="#FF5555">🛒 <b>Web Resmi Pembelian:</b></font><br>
+<small>👉 <b>https://www.nadiavpn.web.id/login</b></small><br>
+<br>
+<font color="#3DDC84">📲 <b>Download Aplikasi Play Store:</b>&nbsp;👇</font><br>
+<small><b>https://play.google.com/store/apps/details?id=com.nadia.store</b></small><br>
+<br>
+<font color="#00FF88"><b>━━━━━━━━━━━━━━━━━━━━━</b></font><br>
+<small><font color="#888888"><i>Terima kasih telah berlangganan</i></font></small>
+</p>
+ISSUE_EOF'
 
 <p style="text-align:left"><b><font color="green">MANTAP BERHASIL CONECT VPN NYA
 
