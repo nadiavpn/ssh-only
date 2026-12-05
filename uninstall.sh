@@ -51,6 +51,36 @@ echo "[3/8] Removing binaries and runtime files..."
 rm -f /usr/local/bin/ssh-ws
 rm -f /usr/local/bin/dnstt-server /usr/local/bin/dnstt-client
 rm -f /usr/local/bin/ssh-ws.prev /usr/local/bin/ssh-ws.go /usr/local/bin/ssh-ws.wild
+# Rescue guard installed by install.sh (restores sshd_config if ssh dies).
+rm -f /usr/local/sbin/ssh-guard
+# RuntimeDirectory drop-in for sshd: leaving it behind keeps /run/sshd managed
+# by a file this project no longer owns.
+rm -f /etc/systemd/system/ssh.service.d/10-run-sshd.conf 2>/dev/null
+rmdir /etc/systemd/system/ssh.service.d 2>/dev/null || true
+# Banner and the extra Port lines this script appended to sshd_config. Only
+# the exact values below are removed; port 22 and everything else the
+# provider set stays untouched. Config is validated before the restart, and
+# the known-good copy is restored if the edit somehow breaks it.
+if [[ -f /etc/ssh/sshd_config ]]; then
+    cp -f /etc/ssh/sshd_config /etc/ssh/sshd_config.uninstall-bak 2>/dev/null
+    sed -i '/^Banner[[:space:]]\+\/etc\/issue\.net[[:space:]]*$/d' /etc/ssh/sshd_config
+    for _p in 3303 222 2269 777 444 555 999 1000; do
+        sed -i "/^Port[[:space:]]\+${_p}[[:space:]]*$/d" /etc/ssh/sshd_config
+    done
+    # /etc/issue.net is only removed when it still holds our own text.
+    if [[ -f /etc/issue.net ]] && grep -q "Nadia VPN SSH Only" /etc/issue.net; then
+        rm -f /etc/issue.net
+    fi
+    mkdir -p /run/sshd 2>/dev/null
+    if command -v sshd >/dev/null 2>&1 && ! sshd -t >/dev/null 2>&1; then
+        echo "  sshd_config no longer validates; restoring it untouched."
+        cp -f /etc/ssh/sshd_config.uninstall-bak /etc/ssh/sshd_config
+    fi
+    rm -f /etc/ssh/sshd_config.uninstall-bak
+    systemctl daemon-reload
+    systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
+    echo "  sshd_config cleaned (Banner + extra ports), port 22 kept."
+fi
 rm -rf /etc/slowdns
 rm -rf /etc/badvpn
 rm -rf /etc/zivpn

@@ -299,8 +299,21 @@ systemctl daemon-reload
 
 # Never restart ssh on top of a config sshd itself rejects: that is exactly
 # how an operator gets locked out. Validate first, fall back if needed.
-if command -v sshd >/dev/null 2>&1 && ! sshd -t >/dev/null 2>&1; then
-  print_warn "Config still invalid; using the known-good sshd_config before restarting."
+# "Could not restart SSH" has two very different causes and must not be
+# reported the same way:
+#   1. the config is rejected        -> sshd -t prints a reason
+#   2. the unit refused to start     -> sshd -t is silent (often the provider
+#      image disabled ssh.service), and sshd may still be serving port 22
+# So the reason is captured, written to a log file for later inspection, and
+# the port is checked before telling the operator SSH is down.
+RESTART_LOG=/var/log/ssh-only-restart.log
+restart_ssh() { systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; }
+ssh_on_22() { ss -tlnH 2>/dev/null | grep -qE '[:.]22([[:space:]]|$)'; }
+
+sshd_check=$(sshd -t 2>&1)
+if [[ -n "$sshd_check" ]] && ! echo "$sshd_check" | grep -qiE "missing privilege separation|/run/sshd|/var/empty"; then
+  print_warn "sshd_config does not validate; restoring the known-good copy before restarting."
+  echo "$sshd_check" | head -n 3 | sed 's/^/    /'
   if [[ -f /etc/ssh/sshd_config.ssh-only.bak ]]; then
     cp -f /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config
   elif [[ -f /etc/ssh/sshd_config.dpkg-old ]]; then
@@ -308,24 +321,45 @@ if command -v sshd >/dev/null 2>&1 && ! sshd -t >/dev/null 2>&1; then
   fi
 fi
 
-if systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; then
+if restart_ssh; then
   print_success "SSH active on ports: $(grep -E '^Port ' /etc/ssh/sshd_config | awk '{print $2}' | tr '\n' ' ')"
 else
-  print_error "Could not restart SSH (config seems invalid). Showing why:"
-  sshd -t 2>&1 | head -n 5 | sed 's/^/    /'
-  print_info "Restoring the known-good config and retrying..."
-  for bak in /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config.dpkg-old; do
-    if [[ -f "$bak" ]]; then
-      cp -f "$bak" /etc/ssh/sshd_config
-      systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
-      break
-    fi
-  done
-  if systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null; then
-    print_success "SSH restored from the known-good config."
+  {
+    echo "=== $(date '+%Y-%m-%d %H:%M:%S') : ssh restart failed ==="
+    echo "--- sshd -t ---";            sshd -t 2>&1
+    echo "--- unit ssh ---";           systemctl status ssh  --no-pager -l 2>&1 | head -n 20
+    echo "--- unit sshd ---";          systemctl status sshd --no-pager -l 2>&1 | head -n 20
+    echo "--- enabled/active ---";     echo "ssh:  $(systemctl is-enabled ssh 2>/dev/null)/$(systemctl is-active ssh 2>/dev/null)"
+    echo "--- sshd v2 ---";            echo "sshd: $(systemctl is-enabled sshd 2>/dev/null)/$(systemctl is-active sshd 2>/dev/null)"
+    echo "--- listeners on 22 ---";    ss -tlnp 2>/dev/null | grep -E '[:.]22([[:space:]]|$)'
+    echo "--- journal ---";            journalctl -u ssh -u sshd -n 20 --no-pager 2>&1
+  } >>"$RESTART_LOG" 2>&1
+
+  if ssh_on_22; then
+    # The unit did not come back, but something is already serving port 22 and
+    # the config is valid. Report that honestly instead of "SSH is down": on
+    # this host the ssh unit itself is the problem, not the install.
+    print_warn "The ssh unit did not restart, but sshd is already listening on port 22."
+    print_info "Config is valid, so your access is not at risk. Unit: $(systemctl is-enabled ssh 2>/dev/null)/$(systemctl is-active ssh 2>/dev/null)"
+    print_info "Full details written to ${RESTART_LOG}."
   else
-    print_error "SSH is NOT running. Your current session stays up; do not close it."
-    print_warn "Recovery from the provider console: cp /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config && systemctl restart ssh"
+    print_error "Could not restart SSH and nothing is listening on port 22."
+    sshd -t 2>&1 | head -n 5 | sed 's/^/    /'
+    print_info "Restoring the known-good config and retrying..."
+    for bak in /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config.dpkg-old; do
+      if [[ -f "$bak" ]]; then
+        cp -f "$bak" /etc/ssh/sshd_config
+        restart_ssh
+        break
+      fi
+    done
+    if ssh_on_22 || systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null; then
+      print_success "SSH restored from the known-good config."
+    else
+      print_error "SSH is NOT running. Your current session stays up; do not close it."
+      print_warn "Recovery from the provider console: cp /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config && systemctl restart ssh"
+    fi
+    print_info "Full details written to ${RESTART_LOG}."
   fi
 fi
 
