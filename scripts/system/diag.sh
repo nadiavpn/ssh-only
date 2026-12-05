@@ -59,8 +59,14 @@ diag() {
   check_port tcp 999 "OpenSSH 999"
   check_port tcp 1000 "OpenSSH 1000"
   check_port tcp 109 Dropbear
+  check_port tcp 90 "Dropbear 90"
   check_port tcp 80 HTTP
   check_port tcp 443 "TLS/SSL"
+  check_port tcp 8443 "TLS 8443"
+  check_port tcp 2083 "Any 2083"
+  check_port tcp 8080 "HTTP 8080"
+  check_port tcp 2082 "Any 2082"
+  check_port tcp 8880 "Any 8880"
   check_port tcp 8888 "WS direct"
   check_port tcp 8081 "API ssh-ws"
   check_port udp 53 SlowDNS

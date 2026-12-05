@@ -369,7 +369,7 @@ After=network.target rsyslog.service
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dropbear -F -p 109 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
+ExecStart=/usr/sbin/dropbear -F -p 109 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
 Restart=always
 
 [Install]
@@ -398,7 +398,7 @@ ISSUE_EOF
   systemctl daemon-reload
   systemctl enable dropbear --now >/dev/null 2>&1
   check_service dropbear
-  print_success "Dropbear installed and running on port 109."
+  print_success "Dropbear installed and running on ports 90 and 109."
 }
 
 print_header
@@ -734,11 +734,16 @@ defaults
 
 frontend http_in
     bind *:80
+    bind *:8080
+    bind *:2082
+    bind *:8880
     mode tcp
     default_backend nginx_http
 
 frontend tls_in
     bind *:443 ssl crt /etc/haproxy/haproxy.pem
+    bind *:8443 ssl crt /etc/haproxy/haproxy.pem
+    bind *:2083 ssl crt /etc/haproxy/haproxy.pem
     mode tcp
     # Wait for the ClientHello so SNI is readable, then decide the backend.
     tcp-request inspect-delay 5s

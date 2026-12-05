@@ -6,11 +6,12 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
 
 ## Features
 
-- **SSH Stack**: OpenSSH (22, 3303, 222, 2269, 777, 444, 555, 999, 1000), Dropbear SSH (109, built from source, 2019.78), GO-TUNNEL PRO SSH-WebSocket (80, 443, 8888), BadVPN UDPGW (7300), OpenVPN TCP (1194).
+- **SSH Stack**: OpenSSH (22, 3303, 222, 2269, 777, 444, 555, 999, 1000), Dropbear SSH (90 and 109, built from source, 2019.78), GO-TUNNEL PRO SSH-WebSocket (80, 443, 8888), BadVPN UDPGW (7300), OpenVPN TCP (1194).
 
   Ports 80 and 443 are served by HAProxy, so SSH on those goes through it as
-  WS/TLS rather than through sshd directly. The installer skips any extra port
-  that another service already holds, and validates `sshd_config` with
+  WS/TLS rather than through sshd directly. Port 109 is kept because the SSH
+  WebSocket proxy and SlowDNS forward into it. The installer skips any extra
+  port another service already holds, and validates `sshd_config` with
   `sshd -t` before restarting — a bad file is rolled back automatically.
 - **BadVPN UDPGW**: UDP gateway on `127.0.0.1:7300`, compiled from source (`ambrop72/badvpn`, tag 1.999.130, UDPGW-only build). Needed for UDP traffic — games, VoIP and DNS-over-UDP — inside an SSH tunnel. Managed as `badvpn.service`.
 
@@ -124,6 +125,23 @@ Download the client binary for your users via menu -> `7`.
   firewall blocks these ports, open them there.
 - Keys live in `/etc/slowdns/` (`server.key`, `server.pub`). Regenerating keys
   invalidates existing client configs.
+
+## Port map
+
+| Service | Ports |
+|---------|-------|
+| OpenSSH | 22, 3303, 222, 2269, 777, 444, 555, 999, 1000 |
+| Dropbear | 90, 109 (109 is where WS/SlowDNS forward) |
+| WS / Any TLS | 443, 8443, 2083 |
+| WS / Any plain | 80, 8080, 2082, 8880 |
+| SSH-WebSocket direct | 8888 |
+| BadVPN UDPGW | 7300 |
+| SlowDNS (DNSTT, udp) | 53, 5300 |
+| OpenVPN TCP | 1194 |
+| ssh-ws REST API | 8081 |
+
+Not yet included (needs its own component, see below): OHP (9080/9088),
+Squid proxy (3128), UDP Custom (1-65535), OpenVPN UDP (25000).
 
 ## Menu map
 
