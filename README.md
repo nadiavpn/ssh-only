@@ -227,6 +227,30 @@ System menu (`5`):
 If a VPN client cannot connect, run `menu` -> `5` -> `7` first: that screen shows
 which service is down or which port is not listening.
 
+## Which WS engine is active, and what it does to port 80
+
+`menu` -> `5` -> `15` (Mesin WS) installs and switches the pure-C engine.
+Confirmed behaviour on the live host, worth knowing before switching:
+
+| Engine | Plain HTTP `GET /` on port 80 | Port 80/443 for clients |
+|--------|-------------------------------|--------------------------|
+| Go (GO-TUNNEL, engine v1.3.1) | real landing page (nginx, via HAProxy) | WebSocket + HTTP |
+| Pure C (`nadiavpn/sshws`, v1.4.0) | **`101 Switching Protocols` for any request** | WebSocket only |
+
+With the C engine active the landing page and the ACME validation files are no
+longer reachable on port 80, so certificate renewal must use nginx's own port:
+
+```bash
+certbot certonly --webroot -w /var/www/html/nadia --http-01-port 81 -d <domain>
+```
+
+The nginx fallback in the HAProxy `http_in` frontend (`use_backend nginx_http
+if is_acme`) does not take effect on this setup. Verified on HAProxy 3.0.11 by
+removing the unchained `tcp-request content accept` and adding
+`check-send-proxy` to the nginx backend: port 80 still reaches the WS engine.
+The rule is kept in the config with a comment so it is ready if the routing is
+ever reworked, and the working renewal command is recorded next to it.
+
 ## Security hardening
 
 Everything in this section is optional and is **never applied by the
@@ -258,6 +282,15 @@ several "could not restart SSH" reports come from.
 This project provides it three ways: the installer creates it and writes
 `/etc/tmpfiles.d/sshd.conf`, `ssh-guard.timer` runs 30 seconds after boot, and
 `ssh-guard` creates it before doing anything. Keep the timer enabled.
+
+On some provider images `ssh.socket` is disabled *and* systemd cannot start
+`sshd` at all - the unit fails with `exit-code` even when `sshd -t` succeeds
+and `/run/sshd` exists. Verified on one host: enabling `ssh.socket`, restarting
+`ssh.service` and starting `sshd -D` by hand all ended immediately. There,
+`ssh-guard` is the recovery path: it starts `/usr/sbin/sshd` directly (the
+daemon double-forks, so it outlives the script). If that happens, do not
+follow it with `systemctl restart ssh`, because that kills the daemon
+`ssh-guard` just started.
 
 ## Testing the ports
 
