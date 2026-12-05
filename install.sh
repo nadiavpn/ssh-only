@@ -175,15 +175,36 @@ print_success "DNS configured (static /etc/resolv.conf)."
 
 print_info "Configuring SSH Access..."
 cd /etc/ssh || exit 1
+cp -f sshd_config "sshd_config.bak-ssh-only" 2>/dev/null
 sed -i 's/#Port 22/Port 22/g' sshd_config
 sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/g' sshd_config
 sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/g' sshd_config
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' sshd_config
-grep -q "Port 3303" sshd_config || echo -e "Port 3303" >>sshd_config
+
+# Extra SSH ports. Ports 80 and 443 are NOT listed because HAProxy already
+# owns them (SSH over WS/TLS is served there through the proxy).
+# Ports already used by other services are skipped: 109 (Dropbear),
+# 8888 (WS), 7300 (BadVPN), 1194 (OpenVPN), 8081 (API), 53/5300 (SlowDNS).
+SSH_PORTS="22 3303 222 2269 777 444 555 999 1000"
+for p in $SSH_PORTS; do
+  # 22/3303 belong to sshd itself, so the "in use" test must not skip them.
+  if [[ "$p" != "22" && "$p" != "3303" ]] && ss -tlnH 2>/dev/null | grep -qE "[:.]${p} "; then
+    print_warn "Port ${p} already in use by another service, skipping."
+    continue
+  fi
+  grep -qE "^Port[[:space:]]+${p}\$" sshd_config || echo "Port ${p}" >>sshd_config
+done
+
+# Safety: never leave a broken sshd_config behind.
+if ! sshd -t 2>/dev/null; then
+  print_error "sshd_config failed validation; restoring the previous file."
+  [[ -f sshd_config.bak-ssh-only ]] && cp -f sshd_config.bak-ssh-only sshd_config
+fi
+rm -f sshd_config.bak-ssh-only
 cd /root || exit 1
 systemctl daemon-reload
 systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
-print_success "SSH Hardening complete (Port 22, 3303)."
+print_success "SSH active on ports: $(grep -E '^Port ' /etc/ssh/sshd_config | awk '{print $2}' | tr '\n' ' ')"
 
 print_info "Registering nologin shell in /etc/shells..."
 touch /etc/shells

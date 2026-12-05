@@ -13,7 +13,7 @@ ROWS=(
   "dropbear|Dropbear SSH|109"
   "ssh-ws|SSH WebSocket|8888"
   "slowdns|SlowDNS (DNSTT)|53 udp"
-  "sshd|OpenSSH|22, 3303"
+  "sshd|OpenSSH|22, 3303, 222, 2269, 777, 444, 555, 999, 1000"
   "ssh|OpenSSH (debian unit)|-"
   "openvpn-server@server-tcp-1194|OpenVPN TCP|1194"
   "vnstat|vnStat (bandwidth)|-"

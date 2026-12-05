@@ -50,6 +50,13 @@ diag() {
   ui_label "PORT MENDENGAR"
   check_port tcp 22 OpenSSH
   check_port tcp 3303 "OpenSSH alt"
+  check_port tcp 222 "OpenSSH 222"
+  check_port tcp 2269 "OpenSSH 2269"
+  check_port tcp 777 "OpenSSH 777"
+  check_port tcp 444 "OpenSSH 444"
+  check_port tcp 555 "OpenSSH 555"
+  check_port tcp 999 "OpenSSH 999"
+  check_port tcp 1000 "OpenSSH 1000"
   check_port tcp 109 Dropbear
   check_port tcp 80 HTTP
   check_port tcp 443 "TLS/SSL"

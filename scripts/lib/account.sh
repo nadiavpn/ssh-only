@@ -72,7 +72,8 @@ ssh_print_cli() {
   ui_kv "Limit IP"  "$ip_disp"
   ui_kv "Expired"   "$exp_disp"
   ui_rule
-  ui_kv "OpenSSH"   "22, 109"
+  ui_kv "OpenSSH"   "22, 3303, 222, 2269, 777, 444, 555, 999, 1000"
+  ui_kv "Dropbear"  "109"
   ui_kv "WS HTTP"   "80, 8888"
   ui_kv "WS TLS"    "443"
   ui_kv "SSH SSL"   "443"
@@ -113,7 +114,8 @@ ssh_tg_text() {
 <b>Limit IP  :</b> <code>${ip_disp}</code>
 <b>Expired   :</b> <code>${exp_disp}</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
-<b>Port OpenSSH :</b> <code>22, 109</code>
+<b>Port OpenSSH :</b> <code>22, 3303, 222, 2269, 777, 444, 555, 999, 1000</code>
+<b>Port Dropbear :</b> <code>109</code>
 <b>Port WS HTTP :</b> <code>80, 8888</code>
 <b>Port WS TLS  :</b> <code>443</code>
 <b>Port SSH SSL :</b> <code>443</code>
