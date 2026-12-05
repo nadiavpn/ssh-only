@@ -602,9 +602,17 @@ fi
 nginx_install_logic() {
   print_info "Configuring Nginx Enterprise Node..."
   apt-get install -y nginx >/dev/null 2>&1
+  [[ -f /etc/nginx/nginx.conf ]] && cp -f /etc/nginx/nginx.conf /etc/nginx/nginx.conf.orig 2>/dev/null
 
   mkdir -p /var/www/html/nadia
   chmod 755 /var/www/html/nadia
+
+  # Essential: nginx's stock site also does "listen 80" and would fight
+  # HAProxy for port 80 (HAProxy could not bind -> 80/WS dead). Remove it,
+  # and set an explicit limit so nothing (e.g. badvpn's huge fd count)
+  # consumes all file descriptors at once.
+  rm -f /etc/nginx/sites-enabled/default 2>/dev/null
+
   cat >/etc/nginx/nginx.conf <<EOF
 user www-data;
 worker_processes auto;
@@ -621,6 +629,7 @@ http {
     sendfile on;
     tcp_nopush on;
     tcp_nodelay on;
+    limit_nofile ${NGX_RLIMIT};
     keepalive_timeout 300;
     keepalive_requests 10000;
     server_tokens off;
@@ -687,6 +696,13 @@ server {
     }
 }
 EOF
+  # Validate before restarting: a broken nginx.conf would take 80/443 down too.
+  if ! nginx -t >/dev/null 2>&1; then
+    print_error "Nginx config failed validation; showing the reason:"
+    nginx -t 2>&1 | tail -n 5 | sed 's/^/    /'
+    print_warn "Restoring the packaged default nginx.conf so nginx can start."
+    [[ -f /etc/nginx/nginx.conf.orig ]] && cp -f /etc/nginx/nginx.conf.orig /etc/nginx/nginx.conf
+  fi
   systemctl daemon-reload
   systemctl enable nginx --now >/dev/null 2>&1
   check_service nginx
