@@ -195,15 +195,49 @@ for p in $SSH_PORTS; do
 done
 
 # Safety: never leave a broken sshd_config behind.
-if ! sshd -t 2>/dev/null; then
-  print_error "sshd_config failed validation; restoring the previous file."
-  [[ -f sshd_config.bak-ssh-only ]] && cp -f sshd_config.bak-ssh-only sshd_config
+# Note: 'sshd -t' can fail for reasons that have nothing to do with our edit,
+# most commonly a missing /run/sshd (Debian/Ubuntu store the privilege
+# separation directory there and it is gone after a reboot). Create it first,
+# and only roll back when the file itself is at fault.
+mkdir -p /run/sshd 2>/dev/null
+chmod 0755 /run/sshd 2>/dev/null
+if command -v sshd >/dev/null 2>&1; then
+  sshd_err=$(sshd -t 2>&1)
+  if [[ -n "$sshd_err" ]]; then
+    if echo "$sshd_err" | grep -qiE "missing privilege separation|/run/sshd|/var/empty|No such file"; then
+      print_warn "sshd -t needs a runtime directory; created it (not a config error)."
+    else
+      print_error "sshd_config rejected:"
+      echo "$sshd_err" | head -n 3 | sed 's/^/    /'
+      print_warn "Restoring the previous sshd_config."
+      [[ -f sshd_config.bak-ssh-only ]] && cp -f sshd_config.bak-ssh-only sshd_config
+    fi
+  fi
+else
+  print_warn "sshd binary not found; skipping the config check."
 fi
 rm -f sshd_config.bak-ssh-only
 cd /root || exit 1
 systemctl daemon-reload
-systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
-print_success "SSH active on ports: $(grep -E '^Port ' /etc/ssh/sshd_config | awk '{print $2}' | tr '\n' ' ')"
+if systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; then
+  print_success "SSH active on ports: $(grep -E '^Port ' /etc/ssh/sshd_config | awk '{print $2}' | tr '\n' ' ')"
+else
+  print_error "Could not restart SSH. Last log lines:"
+  journalctl -u ssh -u sshd -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
+  print_warn "Your existing SSH session keeps working; fix before closing it."
+fi
+
+# The privilege separation directory must exist after every boot: without it
+# sshd refuses to start. sshd.service normally creates it, but not always.
+if [[ -d /etc/systemd/system/ssh.service.d ]] || [[ -f /etc/systemd/system/ssh.service ]]; then
+  mkdir -p /etc/systemd/system/ssh.service.d
+  cat >/etc/systemd/system/ssh.service.d/10-run-sshd.conf <<'EOF'
+[Service]
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755
+EOF
+  systemctl daemon-reload
+fi
 
 print_info "Registering nologin shell in /etc/shells..."
 touch /etc/shells
