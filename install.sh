@@ -615,7 +615,6 @@ nginx_install_logic() {
   cat >/etc/nginx/nginx.conf <<EOF
 user www-data;
 worker_processes auto;
-worker_cpu_affinity auto;
 worker_rlimit_nofile ${NGX_RLIMIT};
 
 events {
@@ -628,7 +627,6 @@ http {
     sendfile on;
     tcp_nopush on;
     tcp_nodelay on;
-    limit_nofile ${NGX_RLIMIT};
     keepalive_timeout 300;
     keepalive_requests 10000;
     server_tokens off;

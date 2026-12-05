@@ -192,6 +192,11 @@ which service is down or which port is not listening.
 - Debian 13 (trixie) — x86_64 / aarch64
 - Ubuntu 22.04 LTS, Ubuntu 24.04 LTS — x86_64 / aarch64
 
+> Ubuntu 22.04 ships nginx 1.18, so the generated `nginx.conf` deliberately
+> avoids newer directives (`limit_nofile`, `worker_cpu_affinity`). The config
+> is validated with `nginx -t`; if it fails, the reason is printed and the
+> packaged default is restored so nginx can still start.
+
 ## REST API (ssh-ws)
 
 The SSH-WebSocket proxy ships a JSON REST API, reachable on the server IP at
