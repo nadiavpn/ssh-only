@@ -24,7 +24,7 @@ fi
 
 echo "[1/8] Stopping and disabling services..."
 SERVICES=(
-    haproxy nginx dropbear ssh-ws slowdns badvpn
+    haproxy nginx dropbear ssh-ws slowdns badvpn zivpn
     autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
     openvpn-server@server-tcp-1194
 )
@@ -37,6 +37,7 @@ echo "[2/8] Removing systemd unit files..."
 rm -f /etc/systemd/system/ssh-ws.service
 rm -f /etc/systemd/system/slowdns.service
 rm -f /etc/systemd/system/badvpn.service
+rm -f /etc/systemd/system/zivpn.service
 rm -f /etc/systemd/system/dropbear.service
 rm -f /etc/systemd/system/autoexpire.timer   /etc/systemd/system/autoexpire.service
 rm -f /etc/systemd/system/limit-ip-ssh.timer /etc/systemd/system/limit-ip-ssh.service
@@ -50,6 +51,8 @@ rm -f /usr/local/bin/ssh-ws
 rm -f /usr/local/bin/dnstt-server /usr/local/bin/dnstt-client
 rm -rf /etc/slowdns
 rm -rf /etc/badvpn
+rm -rf /etc/zivpn
+rm -f /usr/local/bin/zivpn
 rm -f /var/log/ssh-ws.log
 rm -f /etc/rsyslog.d/00-ssh-only-secure.conf
 systemctl restart rsyslog 2>/dev/null
@@ -58,7 +61,7 @@ echo "[4/8] Removing management scripts and libraries..."
 rm -rf /usr/local/sbin/lib
 for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     add-ssh trial-ssh delete-ssh renew-ssh recovery-ssh cek-ssh config-ssh list-ssh limit-ip-ssh \
-    add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
+    add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall menu-udpcustom diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
     rm -f "/usr/local/sbin/$cmd"
 done
 

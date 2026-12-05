@@ -14,6 +14,7 @@ ROWS=(
   "ssh-ws|SSH WebSocket|8888"
   "slowdns|SlowDNS (DNSTT)|53, 5300 udp"
   "badvpn|BadVPN UDPGW|7300"
+  "zivpn|UDP Custom (ziVPN)|udp"
   "sshd|OpenSSH|22, 3303, 222, 2269, 777, 444, 555, 999, 1000"
   "ssh|OpenSSH (debian unit)|-"
   "openvpn-server@server-tcp-1194|OpenVPN TCP|1194"

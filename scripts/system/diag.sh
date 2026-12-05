@@ -45,6 +45,7 @@ diag() {
   check_unit haproxy HAProxy
   check_unit slowdns SlowDNS
   check_unit badvpn "BadVPN UDPGW"
+  check_unit zivpn "UDP Custom"
   check_unit openvpn-server@server-tcp-1194 OpenVPN
   ui_rule
 
