@@ -1071,9 +1071,46 @@ EOF
   print_warn "OpenVPN needs NAT (masquerade) for client internet; add it yourself"
   print_warn "if your VPS firewall does not do it: iptables -t nat -A POSTROUTING -s 10.9.0.0/24 -o eth0 -j MASQUERADE"
 
+  # --- OpenVPN UDP on 25000 (same keys, separate instance) ---
+  sed -e 's/^proto tcp$/proto udp/' \
+      -e 's/^port 1194$/port 25000/' \
+      -e 's/openvpn-status-tcp.log/openvpn-status-udp.log/' \
+      /etc/openvpn/server/server-tcp-1194.conf \
+      >/etc/openvpn/server/server-udp-25000.conf
+
+  cat >$WEB_DIR/udp.ovpn <<EOF
+client
+dev tun
+proto udp
+remote $domain 25000
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+key-direction 1
+setenv CLIENT_CERT 0
+setenv FRIENDLY_NAME "OpenVPN UDP"
+cipher AES-128-GCM
+auth SHA256
+auth-user-pass
+comp-lzo no
+verb 3
+<ca>
+$CA_DATA
+</ca>
+<tls-auth>
+$TA_DATA
+</tls-auth>
+EOF
+
   systemctl enable openvpn-server@server-tcp-1194 >/dev/null 2>&1
   systemctl restart openvpn-server@server-tcp-1194 >/dev/null 2>&1
   check_service "openvpn-server@server-tcp-1194" || print_warn "OpenVPN TCP not active."
+
+  systemctl enable openvpn-server@server-udp-25000 >/dev/null 2>&1
+  systemctl restart openvpn-server@server-udp-25000 >/dev/null 2>&1
+  check_service "openvpn-server@server-udp-25000" || print_warn "OpenVPN UDP not active."
 }
 
 if [[ -f "/etc/openvpn/server/server-tcp-1194.conf" ]]; then
@@ -1084,6 +1121,41 @@ if [[ -f "/etc/openvpn/server/server-tcp-1194.conf" ]]; then
   fi
 else
   ovpn_install_logic
+fi
+
+# --- Squid Proxy (3128) ---
+squid_install_logic() {
+  print_info "Installing Squid proxy (3128)..."
+  apt-get install -y squid >/dev/null 2>&1
+  [[ -f /etc/squid/squid.conf ]] && cp -f /etc/squid/squid.conf /etc/squid/squid.conf.bak-nadia 2>/dev/null
+
+  # Listen on 3128 and allow it, keeping the rest of the default file intact.
+  cat >/etc/squid/conf.d/nadia.conf 2>/dev/null <<'SQ'
+http_port 3128
+acl nadia_all src all
+http_access allow nadia_all
+SQ
+  if [[ ! -d /etc/squid/conf.d ]]; then
+    # older layouts: prepend our lines to the main file
+    sed -i '1i http_port 3128\nacl nadia_all src all\nhttp_access allow nadia_all' /etc/squid/squid.conf 2>/dev/null
+  fi
+
+  if squid -k parse >/dev/null 2>&1; then
+    systemctl enable squid >/dev/null 2>&1
+    systemctl restart squid >/dev/null 2>&1
+    check_service squid || print_warn "Squid not active."
+    print_success "Squid proxy running on 3128."
+  else
+    print_error "Squid config failed validation; restoring the previous one."
+    [[ -f /etc/squid/squid.conf.bak-nadia ]] && cp -f /etc/squid/squid.conf.bak-nadia /etc/squid/squid.conf
+  fi
+  rm -f /etc/squid/squid.conf.bak-nadia
+}
+
+if systemctl is-active squid &>/dev/null; then
+  print_success "Squid proxy already running."
+else
+  squid_install_logic
 fi
 
 clear

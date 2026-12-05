@@ -78,7 +78,7 @@ ssh_print_cli() {
   ui_kv "WS TLS"    "443, 8443, 2083"
   ui_kv "SSH SSL"   "443"
   ui_kv "BadVPN"    "7300 (UDPGW)"
-  ui_kv "OpenVPN"   "1194 (TCP)"
+  ui_kv "OpenVPN"   "1194 (TCP), 25000 (UDP)"
   ui_rule
   echo -e " ${WHITE}Config HTTP Custom :${NC}"
   echo -e " ${GREEN}${d}:1-65535@${user}:${pass}${NC}"
@@ -87,6 +87,7 @@ ssh_print_cli() {
   echo -e " ${GREEN}GET /ssh HTTP/1.1[crlf]Host: ${d}[crlf]Upgrade: websocket[crlf][crlf]${NC}"
   ui_rule
   ui_kv "OVPN TCP"    "https://${d}/nadia/openvpn/tcp.ovpn"
+  ui_kv "OVPN UDP"    "https://${d}/nadia/openvpn/udp.ovpn"
   local npk; npk=$(sd_pubkey)
   if [[ -n "$npk" ]]; then
     local ns; ns=$(sd_nsdomain)
@@ -120,7 +121,7 @@ ssh_tg_text() {
 <b>Port WS TLS  :</b> <code>443</code>
 <b>Port SSH SSL :</b> <code>443</code>
 <b>Port BadVPN  :</b> <code>7300</code>
-<b>Port OpenVPN :</b> <code>1194 (TCP)</code>
+<b>Port OpenVPN :</b> <code>1194 (TCP), 25000 (UDP)</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
 <b>Config HTTP Custom :</b>
 <code>${d}:1-65535@${user}:${pass}</code>
@@ -129,6 +130,7 @@ ssh_tg_text() {
 <code>GET /ssh HTTP/1.1[crlf]Host: ${d}[crlf]Upgrade: websocket[crlf][crlf]</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
 <b>OVPN TCP :</b> <code>https://${d}/nadia/openvpn/tcp.ovpn</code>
+<b>OVPN UDP :</b> <code>https://${d}/nadia/openvpn/udp.ovpn</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
 EOF
   # SlowDNS block is appended only when the module has been installed.

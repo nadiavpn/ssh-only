@@ -18,6 +18,8 @@ ROWS=(
   "sshd|OpenSSH|22, 3303, 222, 2269, 777, 444, 555, 999, 1000"
   "ssh|OpenSSH (debian unit)|-"
   "openvpn-server@server-tcp-1194|OpenVPN TCP|1194"
+  "openvpn-server@server-udp-25000|OpenVPN UDP|25000"
+  "squid|Squid Proxy|3128"
   "vnstat|vnStat (bandwidth)|-"
   "rsyslog|rsyslog (auth.log)|-"
   "nftables|nftables (firewall)|-"

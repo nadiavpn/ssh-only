@@ -24,9 +24,10 @@ fi
 
 echo "[1/8] Stopping and disabling services..."
 SERVICES=(
-    haproxy nginx dropbear ssh-ws slowdns badvpn zivpn
+    haproxy nginx dropbear ssh-ws slowdns badvpn zivpn squid
     autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
     openvpn-server@server-tcp-1194
+    openvpn-server@server-udp-25000
 )
 for svc in "${SERVICES[@]}"; do
     systemctl stop "$svc" 2>/dev/null

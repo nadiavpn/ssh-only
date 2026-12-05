@@ -143,10 +143,12 @@ Download the client binary for your users via menu -> `7`.
 | BadVPN UDPGW | 7300 |
 | SlowDNS (DNSTT, udp) | 53, 5300 |
 | OpenVPN TCP | 1194 |
+| OpenVPN UDP | 25000 |
+| Squid Proxy | 3128 |
 | ssh-ws REST API | 8081 |
 | UDP Custom (ziVPN) | udp 1-65535 by default (configurable) |
 
-Not yet included (needs its own component): OHP (9080/9088), Squid proxy (3128), OpenVPN UDP (25000).
+Not yet included (needs its own component): OHP (9080/9088).
 
 ## Menu map
 

@@ -46,7 +46,9 @@ diag() {
   check_unit slowdns SlowDNS
   check_unit badvpn "BadVPN UDPGW"
   check_unit zivpn "UDP Custom"
-  check_unit openvpn-server@server-tcp-1194 OpenVPN
+  check_unit openvpn-server@server-tcp-1194 "OpenVPN TCP"
+  check_unit openvpn-server@server-udp-25000 "OpenVPN UDP"
+  check_unit squid "Squid Proxy"
   ui_rule
 
   ui_label "PORT MENDENGAR"
@@ -73,7 +75,9 @@ diag() {
   check_port udp 53 SlowDNS
   check_port udp 5300 "SlowDNS 5300"
   check_port tcp 7300 "BadVPN UDPGW"
-  check_port tcp 1194 OpenVPN
+  check_port tcp 1194 "OpenVPN TCP"
+  check_port udp 25000 "OpenVPN UDP"
+  check_port tcp 3128 "Squid Proxy"
   ui_rule
 
   ui_label "FIREWALL"
