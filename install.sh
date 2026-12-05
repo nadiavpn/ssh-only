@@ -35,6 +35,21 @@ print_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
 print_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 print_error() { echo -e "${RED}[ERROR]${NC} $1"; }
 
+# A service that is running but not enabled comes back dead after the first
+# reboot, which looks like a broken install. Everything this script starts
+# must also be enabled; this keeps that in one place.
+ensure_enabled() {
+  local svc="$1"
+  systemctl enable "$svc" >/dev/null 2>&1
+  case "$(systemctl is-enabled "$svc" 2>/dev/null || echo unknown)" in
+    enabled|enabled-runtime|static|indirect|alias)
+      return 0 ;;
+    *)
+      print_warn "Service '$svc' could not be enabled; it will not start on boot."
+      return 1 ;;
+  esac
+}
+
 check_service() {
   local svc="$1"
   local fatal="${2:-}"
@@ -138,8 +153,25 @@ print_info "View it anytime with: cat /etc/ssh-only/backup.pass"
 sleep 1
 sleep 1
 
+# Preflight: fail here, clearly, instead of continuing and printing
+# "INSTALLATION COMPLETE" while half the services are missing. The usual
+# causes on a fresh VPS are DNS not being ready yet, a provider mirror that
+# is down, or no internet at all.
+print_info "Preflight: checking DNS and the package mirror..."
+if ! getent hosts deb.debian.org >/dev/null 2>&1 && \
+   ! getent hosts archive.ubuntu.com >/dev/null 2>&1; then
+  print_error "DNS resolution failed; cannot reach any package mirror."
+  print_info "Check: cat /etc/resolv.conf   and   ping -c1 1.1.1.1"
+  exit 1
+fi
+
 print_info "Updating system repositories..."
-apt-get update -y >/dev/null 2>&1
+APT_LOG=/var/log/ssh-only-apt.log
+if ! apt-get update -y >"$APT_LOG" 2>&1; then
+  print_warn "apt-get update reported errors; the provider mirror may be down."
+  tail -n 5 "$APT_LOG" 2>/dev/null | sed 's/^/    /'
+  print_warn "Continuing with the existing package cache (details: ${APT_LOG})."
+fi
 
 # Ubuntu needs the 'universe' component for vnstat and a few helpers.
 if [ "${ID:-}" = "ubuntu" ]; then
@@ -156,6 +188,18 @@ apt-get install -y --no-install-recommends \
 
 systemctl enable vnstat --now >/dev/null 2>&1
 systemctl restart vnstat >/dev/null 2>&1
+
+# The rest of the installer assumes these exist. Report the missing ones now
+# instead of failing later with a confusing message deep inside a step.
+MISSING_PKGS=""
+for pkg in wget curl openssl sqlite3 python3 iproute2 jq; do
+  command -v "$pkg" >/dev/null 2>&1 || MISSING_PKGS="${MISSING_PKGS} ${pkg}"
+done
+if [[ -n "$MISSING_PKGS" ]]; then
+  print_error "Essential command(s) still missing:${MISSING_PKGS}"
+  print_info "Run 'apt-get update && apt-get install -y${MISSING_PKGS}' and start again."
+  exit 1
+fi
 print_success "Core packages installed."
 
 print_info "Optimizing DNS resolution..."
@@ -176,6 +220,14 @@ print_success "DNS configured (static /etc/resolv.conf)."
 
 print_info "Configuring SSH Access..."
 cd /etc/ssh || exit 1
+
+# Repository coordinates: used by install_ssh_guard just below to fetch the
+# guard when the installer runs standalone, and by the menu install step
+# further down. Defined here so no later step depends on the order.
+REPO_OWNER="nadiavpn"
+REPO_NAME="ssh-only"
+REPO_BRANCH="main"
+REPO_TARBALL="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${REPO_BRANCH}.tar.gz"
 
 # /run is a tmpfs and is wiped on every boot. Debian/Ubuntu sshd needs
 # /run/sshd to exist before it can start ("Missing privilege separation
@@ -199,59 +251,33 @@ cp -f sshd_config "sshd_config.bak-ssh-only" 2>/dev/null
 # Rescue guard: if ssh is not running a couple of minutes after we restart
 # it, restore the known-good config and start it again. This is the safety
 # net for the case "installer finished but the VPS is unreachable".
-cat >/usr/local/sbin/ssh-guard <<'GUARD'
-#!/usr/bin/env bash
-# Rescue net: run a couple of minutes after the install and on every boot.
-# The real test is "is something listening on port 22", not "is the unit
-# active": on some provider images sshd runs outside systemd, where the unit
-# is inactive/disabled while SSH works fine. Asking the unit would then
-# neither detect a real outage nor fix one.
-mkdir -p /run/sshd 2>/dev/null
-chmod 0755 /run/sshd 2>/dev/null
-ssh_ok() { ss -tlnH 2>/dev/null | grep -qE '[:.]22([[:space:]]|$)'; }
-under_systemd() { [[ -d /run/systemd/system ]] && ! grep -qa 'container=' /proc/1/environ 2>/dev/null; }
-
-ssh_ok && exit 0
-
-# 1) The unit may just be stopped (or never enabled). Try it first.
-if under_systemd; then
-  systemctl unmask ssh sshd >/dev/null 2>&1
-  systemctl enable ssh >/dev/null 2>&1 || systemctl enable sshd >/dev/null 2>&1
-  systemctl restart ssh >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1
-  sleep 2
-  ssh_ok && { logger -t ssh-guard "sshd restarted through its unit"; exit 0; }
-fi
-
-# 2) Still down: the config may be the problem. Put the known-good one back.
-for bak in /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config.dpkg-old \
-           /etc/ssh/sshd_config.orig /etc/ssh/sshd_config.bak-ssh-only; do
-  if [[ -f "$bak" ]]; then
-    cp -f "$bak" /etc/ssh/sshd_config
-    logger -t ssh-guard "sshd down; restored $bak"
-    break
+# The guard lives in the repo (scripts/system/ssh-guard.sh) so there is one
+# version of it, not a copy embedded here. Run from a checkout it is a plain
+# file copy; run standalone it is fetched from raw.githubusercontent.
+install_ssh_guard() {
+  local dest=/usr/local/sbin/ssh-guard
+  local src=""
+  for c in "$SCRIPT_DIR/scripts/system/ssh-guard.sh" \
+           "$(pwd)/scripts/system/ssh-guard.sh" \
+           /usr/local/sbin/lib/../system/ssh-guard.sh; do
+    [[ -f "$c" ]] && { src="$c"; break; }
+  done
+  if [[ -n "$src" ]]; then
+    install -m 0755 "$src" "$dest"
+  else
+    local url="https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}/scripts/system/ssh-guard.sh"
+    if curl -fsSL "$url" -o "$dest" 2>/dev/null || wget -qO "$dest" "$url" 2>/dev/null; then
+      chmod 0755 "$dest"
+    else
+      print_warn "Could not install ssh-guard (offline?); SSH rescue stays manual."
+      return 1
+    fi
   fi
-done
-grep -qE '^Port[[:space:]]+22$' /etc/ssh/sshd_config 2>/dev/null || echo 'Port 22' >>/etc/ssh/sshd_config
-mkdir -p /run/sshd 2>/dev/null
-if under_systemd; then
-  systemctl restart ssh >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1
-fi
-sleep 2
-ssh_ok && exit 0
+  print_success "SSH rescue guard installed ($dest)."
+  return 0
+}
+install_ssh_guard || true
 
-# 3) Last resort, so the operator is never locked out: start sshd directly.
-# A plain login task has no controlling terminal and double-forks itself, so
-# it survives this script exiting. The next reboot uses the unit again.
-pkill -x sshd >/dev/null 2>&1
-setsid /usr/sbin/sshd >/dev/null 2>&1 || command sshd >/dev/null 2>&1
-sleep 2
-if ssh_ok; then
-  logger -t ssh-guard "sshd started directly (systemd unit is not usable on this host)"
-  exit 0
-fi
-logger -t ssh-guard "could not restore sshd; manual fix required"
-exit 1
-GUARD
 chmod 0755 /usr/local/sbin/ssh-guard
 
 # Run the guard again shortly after every boot. If the ssh unit on this host
@@ -496,10 +522,8 @@ mkdir -p /etc/ssh-only/recovery/ssh
 print_success "Directories created."
 
 # Copy Menu & Scripts Logic (Supports local git clone or manual folder upload out-of-the-box!)
-REPO_OWNER="nadiavpn"
-REPO_NAME="ssh-only"
-REPO_BRANCH="main"
-REPO_TARBALL="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${REPO_BRANCH}.tar.gz"
+# REPO_OWNER/REPO_NAME/REPO_BRANCH/REPO_TARBALL are defined at the top of the
+# SSH step, before install_ssh_guard needs them.
 
 menu_install_logic() {
   print_info "Installing Nadia VPN SSH Only management scripts & libraries..."
@@ -671,6 +695,7 @@ ISSUE_EOF
   echo "clear ; menu" > ~/.profile
   systemctl daemon-reload
   systemctl enable dropbear --now >/dev/null 2>&1
+  ensure_enabled dropbear
   check_service dropbear
   print_success "Dropbear installed and running on ports 90, 109 and 143."
 }
@@ -738,8 +763,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
-ExecStart=/usr/local/bin/ssh-ws -b 0.0.0.0 -p 8888 -t 127.0.0.1:109 \
-  -logs /var/log/ssh-ws.log --auth-log /var/log/auth.log --api-port 8081
+ExecStart=/usr/local/bin/ssh-ws -b 0.0.0.0 -p 8888 -t 127.0.0.1:109 -logs /var/log/ssh-ws.log --auth-log /var/log/auth.log --api-port 8081
 Restart=always
 RestartSec=5
 LimitNOFILE=1000000
@@ -750,6 +774,7 @@ EOF
 
   systemctl daemon-reload
   systemctl enable ssh-ws --now >/dev/null 2>&1
+  ensure_enabled ssh-ws
   sleep 2
 
   # Self-heal: if the new binary does not run, restore the previous one.
@@ -834,7 +859,23 @@ else
 fi
 
 # --- BadVPN UDPGW (UDP gateway on 7300, needed for games/VoIP over SSH) ---
+# The wild-HTTP WS engine (wildhttp_install_logic) runs its own UDPGW on the
+# same port 7300. Running both means one of them can never bind: the loser
+# crash-loops forever (7400+ restarts and counting on a real host) and only
+# spams the journal. Whichever one holds the port is enough, so this step is
+# skipped when 7300 is already taken.
 badvpn_install_logic() {
+  # If a UDPGW is already listening on 7300, nothing to do here.
+  if ss -tlnH 2>/dev/null | grep -qE '[:.]7300([[:space:]]|$)'; then
+    if systemctl is-active --quiet ssh-ws 2>/dev/null; then
+      print_info "UDPGW on 7300 is already served by ssh-ws; skipping BadVPN (avoids a port clash)."
+      systemctl disable --now badvpn >/dev/null 2>&1
+    else
+      print_info "Port 7300 is already in use; skipping BadVPN."
+    fi
+    return 0
+  fi
+
   print_info "Building BadVPN UDPGW (port 7300)..."
 
   mkdir -p /etc/badvpn
@@ -890,12 +931,15 @@ badvpn_install_logic() {
 [Unit]
 Description=BadVPN UDP Gateway (UDPGW)
 After=network.target
-StartLimitIntervalSec=0
+# Stop after 5 attempts a minute instead of retrying forever: if something
+# else holds 7300, an endless crash loop only floods the journal.
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
 ExecStart=/etc/badvpn/badvpn-udpgw --listen-addr 127.0.0.1:7300 --max-clients 1024 --max-connections-for-client 8
-Restart=always
+Restart=on-failure
 RestartSec=3
 LimitNOFILE=1048576
 
@@ -1035,7 +1079,12 @@ map \$http_upgrade \$connection_upgrade {
 }
 
 server {
-    listen 127.0.0.1:81 default_server proxy_protocol;
+    # Bind on all interfaces, NOT 127.0.0.1. HAProxy listens on 0.0.0.0:80 and
+    # a wildcard bind loses to a specific-address bind, so nginx on loopback
+    # made HAProxy fail its whole "bind *:80 ... bind *:443" block: 80 went to
+    # nginx and 443/447/8443/2083 were not listening at all. Port 81 is never
+    # published to clients, it only has to be reachable from HAProxy.
+    listen 0.0.0.0:81 default_server proxy_protocol;
     server_name ${domain} www.${domain};
 
     location /ssh {
@@ -1084,6 +1133,7 @@ EOF
   fi
   systemctl daemon-reload
   systemctl enable nginx --now >/dev/null 2>&1
+  ensure_enabled nginx
   check_service nginx
   print_success "Nginx configuration complete."
 }
@@ -1197,8 +1247,25 @@ EOF
   fi
   rm -f /etc/haproxy/haproxy.cfg.bak-hap
   systemctl enable haproxy --now >/dev/null 2>&1
+  ensure_enabled haproxy
   check_service haproxy
-  print_success "HAProxy Balancing complete."
+
+  # HAProxy is the only thing that can serve 443/447/8443/2083 and it must win
+  # the race for port 80 against nginx. If its binds did not take, every TLS
+  # port is dead while the unit still reports "active", so verify the ports
+  # themselves and say what to check instead of claiming success.
+  local missing_ports="" p
+  for p in 80 443; do
+    ss -tlnH 2>/dev/null | grep -qE "[:.]${p}([[:space:]]|$)" || missing_ports="${missing_ports} ${p}"
+  done
+  if [[ -n "$missing_ports" ]]; then
+    print_error "HAProxy did not bind:${missing_ports}"
+    print_info "Check what holds those ports: ss -tlnp | grep -E ':(80|443)'"
+    print_info "Most common cause: another web server (nginx/apache) already on 80."
+    journalctl -u haproxy -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
+  else
+    print_success "HAProxy Balancing complete (80/443/447/8443/2083)."
+  fi
 }
 
 if [[ -f "/etc/haproxy/haproxy.cfg" ]]; then
@@ -1324,7 +1391,10 @@ WantedBy=timers.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
+systemctl enable --now autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer >/dev/null 2>&1
+for t in autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer; do
+  ensure_enabled "$t" || true
+done
 
 # Extra utilities
 # Ookla repo may not carry the newest release yet; fall back to the distro one.
@@ -1533,10 +1603,12 @@ EOF
 
   systemctl enable openvpn-server@server-tcp-1194 >/dev/null 2>&1
   systemctl restart openvpn-server@server-tcp-1194 >/dev/null 2>&1
+  ensure_enabled openvpn-server@server-tcp-1194 || true
   check_service "openvpn-server@server-tcp-1194" || print_warn "OpenVPN TCP not active."
 
   systemctl enable openvpn-server@server-udp-25000 >/dev/null 2>&1
   systemctl restart openvpn-server@server-udp-25000 >/dev/null 2>&1
+  ensure_enabled openvpn-server@server-udp-25000 || true
   check_service "openvpn-server@server-udp-25000" || print_warn "OpenVPN UDP not active."
 }
 
@@ -1549,6 +1621,171 @@ if [[ -f "/etc/openvpn/server/server-tcp-1194.conf" ]]; then
 else
   ovpn_install_logic
 fi
+
+# --- SlowDNS (DNSTT, udp/53 + 5300) and UDP Custom (zivpn) ---
+# The README lists both as part of the stack, so they are installed here
+# instead of being left for someone to trigger by hand from the menus
+# (menu 9 and System -> 12). Both are optional: a failure is reported and the
+# install carries on. Details are still managed from those menus.
+arch_go() {
+  case "$(uname -m)" in
+    x86_64|amd64)  echo "amd64" ;;
+    aarch64|arm64) echo "arm64" ;;
+    *) echo "" ;;
+  esac
+}
+
+fetch_binary() {
+  local url="$1" dest="$2"
+  local tmp; tmp=$(mktemp)
+  if ! curl -fsSL "$url" -o "$tmp" 2>/dev/null && ! wget -qO "$tmp" "$url" 2>/dev/null; then
+    rm -f "$tmp"; return 1
+  fi
+  if [[ "$(head -c 4 "$tmp" | od -An -c | tr -d ' \n')" != "177ELF" ]]; then
+    rm -f "$tmp"; return 1
+  fi
+  install -m 0755 "$tmp" "$dest"
+  rm -f "$tmp"
+  return 0
+}
+
+slowdns_auto_install() {
+  local arch; arch="$(arch_go)"
+  [[ -z "$arch" ]] && { print_warn "SlowDNS skipped: unsupported architecture $(uname -m)."; return 0; }
+
+  mkdir -p /etc/slowdns; chmod 755 /etc/slowdns
+  if [[ ! -x /usr/local/bin/dnstt-server ]]; then
+    print_info "SlowDNS: downloading dnstt-server (${arch})..."
+    if ! fetch_binary \
+      "https://github.com/net2share/dnstt/releases/download/latest/dnstt-server-linux-${arch}" \
+      /usr/local/bin/dnstt-server; then
+      print_warn "SlowDNS: download failed; install it later from menu 9."
+      return 0
+    fi
+    print_success "SlowDNS: dnstt-server installed."
+  fi
+
+  # Keys are needed before the unit can ever start.
+  if [[ ! -f /etc/slowdns/server.key ]]; then
+    if /usr/local/bin/dnstt-server -gen-key -privkey-file /etc/slowdns/server.key \
+        -pubkey-file /etc/slowdns/server.pub >/dev/null 2>&1; then
+      chmod 600 /etc/slowdns/server.key; chmod 644 /etc/slowdns/server.pub
+      print_success "SlowDNS: key pair generated (public key is shown with each account)."
+    else
+      print_warn "SlowDNS: key generation failed."
+      return 0
+    fi
+  fi
+
+  # The zone (NSDOMAIN) is something only the operator owns; it cannot be
+  # guessed. Without it the service cannot work, so it is not started and the
+  # menu asks for it instead of running with a made-up zone.
+  local zone=""
+  [[ -f /etc/slowdns/slowdns.conf ]] && zone=$(grep -E '^NSDOMAIN=' /etc/slowdns/slowdns.conf | cut -d= -f2-)
+  if [[ -z "$zone" ]]; then
+    print_warn "SlowDNS not started: no NS zone set yet."
+    print_info "Set it once with: menu -> 9 (SlowDNS) -> 2 (Set domain)."
+    return 0
+  fi
+
+  # The unit is written by the SlowDNS menu script; without it there is
+  # nothing to start, so say what to run instead of failing silently.
+  if [[ ! -f /etc/systemd/system/slowdns.service ]]; then
+    print_warn "SlowDNS not started: finish it from menu -> 9 -> 1 (Install/Repair)."
+    return 0
+  fi
+
+  systemctl enable slowdns >/dev/null 2>&1
+  systemctl restart slowdns >/dev/null 2>&1
+  sleep 1
+  if systemctl is-active --quiet slowdns; then
+    print_success "SlowDNS running on udp/53 and udp/5300 (zone: ${zone})."
+  else
+    print_warn "SlowDNS did not start; check: journalctl -u slowdns -n 20"
+    if ss -ulnH 2>/dev/null | grep -qE '[:.]53([[:space:]]|$)'; then
+      print_warn "udp/53 is held by: $(ss -ulnpH 2>/dev/null | grep -E '[:.]53([[:space:]]|$)' | head -1)"
+    fi
+  fi
+}
+
+udpcustom_auto_install() {
+  local arch; arch="$(arch_go)"
+  [[ -z "$arch" ]] && { print_warn "UDP Custom skipped: unsupported architecture $(uname -m)."; return 0; }
+
+  mkdir -p /etc/zivpn; chmod 755 /etc/zivpn
+  if [[ ! -x /usr/local/bin/zivpn ]]; then
+    print_info "UDP Custom: downloading zivpn (${arch})..."
+    if ! fetch_binary \
+      "https://github.com/zahidbd2/udp-zivpn/releases/download/udp-zivpn_1.4.9/udp-zivpn-linux-${arch}" \
+      /usr/local/bin/zivpn; then
+      print_warn "UDP Custom: download failed; install it later from System -> 12."
+      return 0
+    fi
+    print_success "UDP Custom: zivpn installed."
+  fi
+
+  if [[ ! -f /etc/zivpn/zivpn.crt || ! -f /etc/zivpn/zivpn.key ]]; then
+    openssl req -new -newkey rsa:4096 -days 3650 -nodes -x509 \
+      -subj "/C=ID/ST=Jakarta/L=Jakarta/O=nadia/OU=IT/CN=zivpn" \
+      -keyout /etc/zivpn/zivpn.key -out /etc/zivpn/zivpn.crt >/dev/null 2>&1
+    chmod 600 /etc/zivpn/zivpn.key; chmod 644 /etc/zivpn/zivpn.crt
+  fi
+
+  # Do NOT default to 1-65535: that range swallows udp/53 and udp/5300, so
+  # SlowDNS could no longer bind. One free high port by default; change it in
+  # System -> 12 -> 4 if a wider range is wanted.
+  local port="36712"
+  if [[ ! -f /etc/zivpn/config.json ]]; then
+    cat >/etc/zivpn/config.json <<EOF
+{
+  "listen": ":${port}",
+  "cert": "/etc/zivpn/zivpn.crt",
+  "key": "/etc/zivpn/zivpn.key",
+  "obfs": "zivpn",
+  "auth": { "mode": "passwords", "config": ["zi"] }
+}
+EOF
+    chmod 644 /etc/zivpn/config.json
+  else
+    port=$(sed -n 's/.*"listen"[[:space:]]*:[[:space:]]*":\([^"]*\)".*/\1/p' /etc/zivpn/config.json | head -1)
+    [[ -z "$port" ]] && port="(dari config)"
+  fi
+
+  cat >/etc/systemd/system/zivpn.service <<'EOF'
+[Unit]
+Description=UDP Custom (ziVPN) Server
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/etc/zivpn
+ExecStart=/usr/local/bin/zivpn server -c /etc/zivpn/config.json
+Restart=always
+RestartSec=3
+Environment=ZIVPN_LOG_LEVEL=info
+LimitNOFILE=1048576
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now zivpn >/dev/null 2>&1
+  sleep 1
+  if systemctl is-active --quiet zivpn; then
+    print_success "UDP Custom running on udp/${port}."
+  else
+    print_warn "UDP Custom did not start; check: journalctl -u zivpn -n 20"
+  fi
+}
+
+print_info "Installing SlowDNS (DNSTT) and UDP Custom (zivpn)..."
+slowdns_auto_install
+udpcustom_auto_install
 
 # --- Squid Proxy (3128) ---
 squid_install_logic() {
@@ -1570,6 +1807,7 @@ SQ
   if squid -k parse >/dev/null 2>&1; then
     systemctl enable squid >/dev/null 2>&1
     systemctl restart squid >/dev/null 2>&1
+    ensure_enabled squid
     check_service squid || print_warn "Squid not active."
     print_success "Squid proxy running on 3128."
   else

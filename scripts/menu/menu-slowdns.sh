@@ -241,9 +241,17 @@ sd_install() {
 
   if sd_service_active; then
     ok "SlowDNS server is running on udp/${SD_PORT} and udp/${SD_PORT2} -> ${SD_FWD}."
+    if ! systemctl is-enabled slowdns >/dev/null 2>&1; then
+      warn "Service running but NOT enabled: it will not start after a reboot."
+    fi
   else
     err "Service failed to start. Recent logs:"
     journalctl -u slowdns -n 15 --no-pager 2>/dev/null
+    # A DNS server that cannot bind udp/53 usually failed because systemd-
+    # resolved or another stub resolver holds it.
+    if ss -ulnH 2>/dev/null | grep -qE '[:.]53([[:space:]]|$)'; then
+      warn "udp/53 is already in use: $(ss -ulnpH 2>/dev/null | grep -E '[:.]53([[:space:]]|$)' | head -1)"
+    fi
   fi
   ui_back
 }

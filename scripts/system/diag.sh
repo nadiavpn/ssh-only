@@ -7,10 +7,17 @@
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 
 check_unit() {
-  local u="$1" label="$2" st
+  local u="$1" label="$2" st en
   st=$(systemctl is-active "$u" 2>/dev/null || echo "n/a")
+  en=$(systemctl is-enabled "$u" 2>/dev/null || echo "-")
   if [[ "$st" == "active" ]]; then
-    printf " ${WHITE}%-18s${NC} ${GREEN}[ ON ]${NC} %s\n" "$label" "$u"
+    # "active but not enabled" survives until the next reboot and then looks
+    # like a broken service, so it is called out instead of showing [ ON ].
+    if [[ "$en" == "disabled" || "$en" == "-" ]]; then
+      printf " ${WHITE}%-18s${NC} ${YELLOW}[ ON ]${NC} %s ${YELLOW}(tidak enabled: mati setelah reboot)${NC}\n" "$label" "$u"
+    else
+      printf " ${WHITE}%-18s${NC} ${GREEN}[ ON ]${NC} %s\n" "$label" "$u"
+    fi
   else
     printf " ${WHITE}%-18s${NC} ${RED}[ OFF ]${NC} %s\n" "$label" "$u"
   fi

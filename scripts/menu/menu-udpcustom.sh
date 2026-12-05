@@ -15,7 +15,9 @@ UC_UNIT="/etc/systemd/system/zivpn.service"
 UC_REPO="zahidbd2/udp-zivpn"
 UC_VER="udp-zivpn_1.4.9"
 UC_OBFS="zivpn"
-UC_PORT_DEFAULT="1-65535"
+# One free high port by default. NOT "1-65535": that range swallows udp/53 and
+# udp/5300, so SlowDNS (installed by default too) can no longer bind.
+UC_PORT_DEFAULT="36712"
 UC_AUTH_DEFAULT="zi"
 
 uc_arch() {
@@ -151,6 +153,9 @@ uc_install() {
     ok "UDP Custom aktif di udp/:${UC_PORT_DEFAULT}."
     warn "Port udp/53, 5300 (SlowDNS) dan 7300 (BadVPN) sudah dipakai layanan lain."
     info "Kalau bentrok, ubah rentang di menu -> 4 (Set port / range)."
+    if ! systemctl is-enabled zivpn >/dev/null 2>&1; then
+      warn "Service jalan tapi TIDAK enabled: tidak akan hidup setelah reboot."
+    fi
   else
     err "Service gagal start. Log:"
     journalctl -u zivpn -n 15 --no-pager 2>/dev/null | sed 's/^/    /'

@@ -22,7 +22,7 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   `/var/log/badvpn-build.log`; if both builds fail, the installer prints the
   last lines and continues — only UDPGW stays unavailable.
 - **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 and udp/5300 -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
-- **UDP Custom (ziVPN)**: UDP tunnelling server for the ziVPN Tunnel app. Menu: System -> 12. Binary from `zahidbd2/udp-zivpn` v1.4.9 (`/usr/local/bin/zivpn`), config in `/etc/zivpn/config.json`, service `zivpn.service`. Default `listen` is `:1-65535`; **lower it if it conflicts** — udp/53 and 5300 (SlowDNS) and 7300 (BadVPN) are already taken. Password defaults to `zi` and can be changed in the menu.
+- **UDP Custom (ziVPN)**: UDP tunnelling server for the ziVPN Tunnel app. Menu: System -> 12. Binary from `zahidbd2/udp-zivpn` v1.4.9 (`/usr/local/bin/zivpn`), config in `/etc/zivpn/config.json`, service `zivpn.service`. Default `listen` is `:36712` (a single free high port). A range like `1-65535` also works but swallows udp/53 and 5300 (SlowDNS) and 7300 (BadVPN), so change it in the menu if you use a wide range. Password defaults to `zi` and can be changed in the menu.
 
   Note on `1-65535`: that range includes the ports SlowDNS and BadVPN use. The
   panel warns about it, and menu option 4 lets you set a narrower range (for
@@ -147,7 +147,7 @@ Download the client binary for your users via menu -> `7`.
 | OpenVPN UDP | 25000 |
 | Squid Proxy | 3128 |
 | ssh-ws REST API | 8081 |
-| UDP Custom (ziVPN) | udp 1-65535 by default (configurable) |
+| UDP Custom (ziVPN) | udp 36712 by default (any port/range you set) |
 
 Not yet included (needs its own component): OHP (9080/9088).
 
