@@ -3,7 +3,7 @@
 # Project: Nadia VPN SSH Only
 # Description: Log maintenance (cap sizes; keep recent data for monitors)
 # License: Apache License 2.0 (see LICENSE file)
-# Repository: https://github.com/risqinf/ssh-only
+# Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 : > /var/log/messages       2>/dev/null
 : > /var/log/syslog         2>/dev/null

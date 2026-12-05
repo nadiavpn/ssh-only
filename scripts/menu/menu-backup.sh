@@ -3,7 +3,7 @@
 # Project: Nadia VPN SSH Only
 # Description: Backup & Restore submenu
 # License: Apache License 2.0 (see LICENSE file)
-# Repository: https://github.com/risqinf/ssh-only
+# Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 

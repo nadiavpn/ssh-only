@@ -5,7 +5,7 @@
 # Developed for Debian 13 / Ubuntu 22.04 / Ubuntu 24.04
 # Version: 2.1.0
 # License: Apache License 2.0 (see LICENSE file)
-# Repository: https://github.com/risqinf/ssh-only
+# Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 AS_VERSION="2.1.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
@@ -210,7 +210,7 @@ mkdir -p /etc/ssh-only/recovery/ssh
 print_success "Directories created."
 
 # Copy Menu & Scripts Logic (Supports local git clone or manual folder upload out-of-the-box!)
-REPO_OWNER="risqinf"
+REPO_OWNER="nadiavpn"
 REPO_NAME="ssh-only"
 REPO_BRANCH="main"
 REPO_TARBALL="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${REPO_BRANCH}.tar.gz"
@@ -566,11 +566,11 @@ http {
     set_real_ip_from 127.0.0.1;
     real_ip_header proxy_protocol;
 
-    include /etc/nginx/risqinf.conf;
+    include /etc/nginx/nadia.conf;
 }
 EOF
 
-  cat >/etc/nginx/risqinf.conf <<EOF
+  cat >/etc/nginx/nadia.conf <<EOF
 upstream ssh_ws {
     server 127.0.0.1:8888;
     keepalive 32;
@@ -599,8 +599,8 @@ server {
         proxy_buffering off;
     }
 
-    location /risqinf/ {
-        alias /var/www/html/risqinf/;
+    location /nadia/ {
+        alias /var/www/html/nadia/;
         autoindex on;
     }
 
@@ -625,7 +625,7 @@ EOF
   print_success "Nginx configuration complete."
 }
 
-if [[ -f "/etc/nginx/risqinf.conf" ]]; then
+if [[ -f "/etc/nginx/nadia.conf" ]]; then
   print_warn "Nginx is already configured."
   echo -e "1) Skip\n2) Overwrite"
   read -rp "Select [1-2]: " nginx_choice
@@ -876,7 +876,7 @@ fi
 curl https://rclone.org/install.sh | bash >/dev/null 2>&1
 
 # Setup OpenVPN TCP
-WEB_DIR="/var/www/html/risqinf/openvpn"
+WEB_DIR="/var/www/html/nadia/openvpn"
 EASYRSA_DIR="/etc/openvpn/easy-rsa"
 ovpn_install_logic() {
   print_info "Installing OpenVPN TCP..."
@@ -890,7 +890,7 @@ ovpn_install_logic() {
   export EASYRSA_REQ_COUNTRY="ID"
   export EASYRSA_REQ_PROVINCE="Jakarta"
   export EASYRSA_REQ_CITY="Jakarta"
-  export EASYRSA_REQ_ORG="risqinf"
+  export EASYRSA_REQ_ORG="nadia"
   export EASYRSA_REQ_EMAIL="admin@${domain}"
   export EASYRSA_REQ_OU="VPN"
   export EASYRSA_ALGO="rsa"

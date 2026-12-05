@@ -3,7 +3,7 @@
 # Project: Nadia VPN SSH Only
 # Description: Shared common helpers (colors, validation, IO, Telegram)
 # License: Apache License 2.0 (see LICENSE file)
-# Repository: https://github.com/risqinf/ssh-only
+# Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 # Source this file:  . /usr/local/sbin/lib/common.sh
 [[ -n "${__AS_COMMON_LOADED:-}" ]] && return 0

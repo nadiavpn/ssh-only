@@ -3,7 +3,7 @@
 # Project: Nadia VPN SSH Only
 # Description: High-level account service for SSH
 # License: Apache License 2.0 (see LICENSE file)
-# Repository: https://github.com/risqinf/ssh-only
+# Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 [[ -n "${__AS_ACCOUNT_LOADED:-}" ]] && return 0
 __AS_ACCOUNT_LOADED=1
@@ -85,7 +85,7 @@ ssh_print_cli() {
   echo -e " ${WHITE}Payload (WS) :${NC}"
   echo -e " ${GREEN}GET /ssh HTTP/1.1[crlf]Host: ${d}[crlf]Upgrade: websocket[crlf][crlf]${NC}"
   ui_rule
-  ui_kv "OVPN TCP"    "https://${d}/risqinf/openvpn/tcp.ovpn"
+  ui_kv "OVPN TCP"    "https://${d}/nadia/openvpn/tcp.ovpn"
   local npk; npk=$(sd_pubkey)
   if [[ -n "$npk" ]]; then
     local ns; ns=$(sd_nsdomain)
@@ -126,7 +126,7 @@ ssh_tg_text() {
 <b>Payload :</b>
 <code>GET /ssh HTTP/1.1[crlf]Host: ${d}[crlf]Upgrade: websocket[crlf][crlf]</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
-<b>OVPN TCP :</b> <code>https://${d}/risqinf/openvpn/tcp.ovpn</code>
+<b>OVPN TCP :</b> <code>https://${d}/nadia/openvpn/tcp.ovpn</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
 EOF
   # SlowDNS block is appended only when the module has been installed.

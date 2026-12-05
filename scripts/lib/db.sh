@@ -3,7 +3,7 @@
 # Project: Nadia VPN SSH Only
 # Description: SQLite3 database access layer for SSH accounts
 # License: Apache License 2.0 (see LICENSE file)
-# Repository: https://github.com/risqinf/ssh-only
+# Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 [[ -n "${__AS_DB_LOADED:-}" ]] && return 0
 __AS_DB_LOADED=1

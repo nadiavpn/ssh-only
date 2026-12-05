@@ -3,7 +3,7 @@
 # Project: Nadia VPN SSH Only
 # Description: Domain & SSL Certificate Manager
 # License: Apache License 2.0 (see LICENSE file)
-# Repository: https://github.com/risqinf/ssh-only
+# Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 
@@ -20,7 +20,7 @@ function install_acme() {
 
     random_prefix=$(tr -dc 'a-z' </dev/urandom | head -c5)
     random_number=$(shuf -i 1000-9999 -n 1)
-    acme_email="${random_prefix}${random_number}@risqinf.biz.id"
+    acme_email="${random_prefix}${random_number}@nadia.biz.id"
 
     if [ ! -f ~/.acme.sh/account.conf ]; then
         echo -e "[ ${green}INFO${NC} ] Registering new account with email: $acme_email"
@@ -94,7 +94,7 @@ addhost() {
         cat "${AS_DOMAIN_FILE}" > "${AS_DOMAIN_FILE}.bak" 2>/dev/null
         echo "$host" > "${AS_DOMAIN_FILE}"
         old=$(cat "${AS_DOMAIN_FILE}.bak" 2>/dev/null)
-        [[ -n "$old" ]] && sed -i "s|server_name ${old};|server_name ${host};|" /etc/nginx/risqinf.conf 2>/dev/null
+        [[ -n "$old" ]] && sed -i "s|server_name ${old};|server_name ${host};|" /etc/nginx/nadia.conf 2>/dev/null
         rm -f "${AS_DOMAIN_FILE}.bak"
         ui_rule
         read -n 1 -s -r -p " Press any key to renew cert..."

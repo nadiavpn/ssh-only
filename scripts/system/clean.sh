@@ -4,7 +4,7 @@
 # Description: Automatic cache & log cleaner (Debian 13)
 #              Cleans apt cache, journal, tmp, logs, old backups.
 # License: Apache License 2.0 (see LICENSE file)
-# Repository: https://github.com/risqinf/ssh-only
+# Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 

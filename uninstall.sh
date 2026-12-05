@@ -3,7 +3,7 @@
 # Project: Nadia VPN SSH Only
 # Description: System Uninstaller for Nadia VPN SSH Only
 # License: Apache License 2.0 (see LICENSE file)
-# Repository: https://github.com/risqinf/ssh-only
+# Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 clear
 echo ""
@@ -75,8 +75,8 @@ fi
 
 echo "[6/8] Removing configs, database, and directories..."
 rm -rf /etc/ssh-only
-rm -f  /etc/nginx/risqinf.conf
-if [[ -f /etc/nginx/nginx.conf ]] && grep -q "risqinf.conf" /etc/nginx/nginx.conf; then
+rm -f  /etc/nginx/nadia.conf
+if [[ -f /etc/nginx/nginx.conf ]] && grep -q "nadia.conf" /etc/nginx/nginx.conf; then
     if [[ -f /etc/nginx/nginx.conf.rpmsave ]]; then
         mv -f /etc/nginx/nginx.conf.rpmsave /etc/nginx/nginx.conf
     else
@@ -88,7 +88,7 @@ rm -f  /etc/haproxy/haproxy.pem
 rm -rf /root/.acme.sh 2>/dev/null
 rm -rf /etc/dropbear
 rm -rf /etc/openvpn
-rm -rf /var/www/html/risqinf
+rm -rf /var/www/html/nadia
 
 echo "[7/8] Cleaning up crontab and profile..."
 for pat in xp-ssh limit-ip-ssh backup fixlog; do
