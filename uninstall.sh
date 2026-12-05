@@ -5,7 +5,8 @@
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
-clear
+# clear(1) complains "TERM environment variable not set." without a terminal.
+[[ -t 1 ]] && clear 2>/dev/null
 echo ""
 echo -e "\e[0;41;36m                 NADIA VPN SSH ONLY - UNINSTALLER                       \e[0m"
 echo ""
@@ -136,7 +137,21 @@ for pat in xp-ssh limit-ip-ssh backup fixlog; do
     sed -i "/ $pat/d" /etc/crontab 2>/dev/null
 done
 systemctl restart crond 2>/dev/null || true
-[[ -f /root/.profile ]] && grep -q "menu" /root/.profile && : > /root/.profile
+# Put back the stock Debian login profile. Emptying the file would stop SSH
+# logins from loading ~/.bashrc, and with it PATH and aliases.
+if [[ -f /root/.profile ]] && grep -q "menu" /root/.profile; then
+    cat >/root/.profile <<'PROFILE_EOF'
+# ~/.profile: executed by Bourne-compatible login shells.
+
+if [ "$BASH" ]; then
+  if [ -f ~/.bashrc ]; then
+    . ~/.bashrc
+  fi
+fi
+
+mesg n 2> /dev/null || true
+PROFILE_EOF
+fi
 
 if [[ -f /swapfile ]]; then
     read -rp "Remove /swapfile too? (y/N): " rmswap

@@ -22,8 +22,13 @@ CYAN='\033[0;36m'
 LIGHT='\033[0;37m'
 
 # --- UI Helpers ---
+# clear(1) prints "TERM environment variable not set." when the installer runs
+# without a terminal (screen -dm, nohup, output sent to a log). Clear only a
+# real terminal; a log has nothing to clear.
+clear_screen() { [[ -t 1 ]] && clear 2>/dev/null; return 0; }
+
 print_header() {
-  clear
+  clear_screen
   echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
   echo -e "${PURPLE}         ◎ NADIA VPN SSH ONLY - INSTALLER ◎              ${NC}"
   echo -e "${PURPLE}                    version ${AS_VERSION}                     ${NC}"
@@ -790,7 +795,6 @@ EOF
 <small><font color="#888888"><i>Terima kasih telah berlangganan</i></font></small>
 </p>
 ISSUE_EOF
-  echo "clear ; menu" > ~/.profile
   systemctl daemon-reload
   systemctl enable dropbear --now >/dev/null 2>&1
   ensure_enabled dropbear
@@ -1626,8 +1630,28 @@ else
   print_warn "speedtest not installed (repo unavailable for this release)."
 fi
 
-clear
-echo -e "clear ; menu" >/root/.profile
+clear_screen
+
+# SSH logins run a login shell, which reads ~/.profile and not ~/.bashrc.
+# A bare "clear ; menu" here drops everything ~/.bashrc sets, such as PATH
+# entries for tools in ~/.local/bin, so they are gone after the next login.
+# Load ~/.bashrc first, then open the panel only in interactive shells.
+install_login_profile() {
+  cat >/root/.profile <<'PROFILE_EOF'
+# ~/.profile: read by login shells (SSH). Written by Nadia VPN SSH Only.
+
+# Load ~/.bashrc so PATH and aliases set there also apply to SSH logins.
+if [ -n "$BASH_VERSION" ] && [ -f "$HOME/.bashrc" ]; then
+  . "$HOME/.bashrc"
+fi
+
+# Open the panel only in interactive shells.
+case $- in
+  *i*) clear ; menu ;;
+esac
+PROFILE_EOF
+}
+install_login_profile
 
 # Dynamic Swap Management
 swap_install_logic() {
@@ -2038,9 +2062,9 @@ else
   squid_install_logic
 fi
 
-clear
+clear_screen
 echo ""
-echo -e "\e[0;42;30m              INSTALLATION COMPLETE                         \e[0m"
+echo -e "\e[0;42;30m              INSTALLATION COMPLETE                        \e[0m"
 echo ""
 echo -e " Run 'menu' to open the SSH management panel."
 echo -e " Tip: configure Telegram (System -> Telegram Setup) for notifications."
