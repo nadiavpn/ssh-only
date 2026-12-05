@@ -82,6 +82,36 @@ diag() {
   check_port tcp 3128 "Squid Proxy"
   ui_rule
 
+  # Two things break sshd without touching its config: /run/sshd missing
+  # (tmpfs is wiped on boot) and a unit that is not usable on this host
+  # (masked, or sshd running outside systemd). Both are checked here, because
+  # the symptom in both cases is just "ssh -t: Missing privilege separation
+  # directory: /run/sshd".
+  ui_label "RUNTIME & UNIT SSH"
+  if [[ -d /run/sshd ]]; then
+    printf " ${WHITE}%-18s${NC} ${GREEN}[ ADA ]${NC} %s\n" "/run/sshd" "privilege separation directory"
+  else
+    printf " ${WHITE}%-18s${NC} ${RED}[HILANG]${NC} %s\n" "/run/sshd" "jalankan: mkdir -p /run/sshd"
+  fi
+  local _sst _sat
+  _sst=$(systemctl is-enabled ssh 2>/dev/null || echo "-")
+  _sat=$(systemctl is-active ssh 2>/dev/null || echo "-")
+  if [[ "$_sat" == "active" ]]; then
+    ok "unit ssh: $_sst / $_sat"
+  else
+    warn "unit ssh: $_sst / $_sat (sshd bisa saja tetap jalan di luar systemd)"
+  fi
+  if ss -tlnH 2>/dev/null | grep -qE '[:.]22([[:space:]]|$)'; then
+    echo -e " ${WHITE}%-18s${NC} ${GREEN}[ JALAN ]${NC} %s" "port 22" \
+      "$(ss -tlnp 2>/dev/null | grep -E '[:.]22([[:space:]]|$)' | grep -oP 'users:\(\(\"\K[^\"]+' | head -1)"
+  else
+    warn "port 22 tidak ada yang mendengarkan: jalankan /usr/local/sbin/ssh-guard"
+  fi
+  check_unit ssh-guard.timer "ssh-guard"
+  [[ -f /var/log/ssh-only-restart.log ]] && \
+    echo -e " ${WHITE}%-18s${NC} %s" "log restart" "/var/log/ssh-only-restart.log"
+  ui_rule
+
   ui_label "FIREWALL"
   if nft list ruleset >/dev/null 2>&1; then
     local cnt

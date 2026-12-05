@@ -177,6 +177,20 @@ print_success "DNS configured (static /etc/resolv.conf)."
 print_info "Configuring SSH Access..."
 cd /etc/ssh || exit 1
 
+# /run is a tmpfs and is wiped on every boot. Debian/Ubuntu sshd needs
+# /run/sshd to exist before it can start ("Missing privilege separation
+# directory: /run/sshd"). sshd.service normally creates it through
+# RuntimeDirectory, but that only happens when the unit is actually
+# started by systemd: on images where sshd runs outside systemd the
+# directory is missing, and every restart fails from then on.
+# Create it now, and make it come back on every boot.
+mkdir -p /run/sshd 2>/dev/null
+chmod 0755 /run/sshd 2>/dev/null
+if ! grep -qs "^d /run/sshd" /usr/lib/tmpfiles.d/sshd.conf /etc/tmpfiles.d/sshd.conf 2>/dev/null; then
+  echo "d /run/sshd 0755 root root -" >/etc/tmpfiles.d/sshd.conf
+fi
+systemd-tmpfiles --create /etc/tmpfiles.d/sshd.conf >/dev/null 2>&1 || true
+
 # Keep the FIRST known-good config forever. On a reinstall this file is not
 # overwritten, so there is always a working sshd_config to fall back to.
 [[ -f /etc/ssh/sshd_config.ssh-only.bak ]] || cp -f sshd_config /etc/ssh/sshd_config.ssh-only.bak 2>/dev/null
@@ -187,21 +201,85 @@ cp -f sshd_config "sshd_config.bak-ssh-only" 2>/dev/null
 # net for the case "installer finished but the VPS is unreachable".
 cat >/usr/local/sbin/ssh-guard <<'GUARD'
 #!/usr/bin/env bash
-if systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null; then
-  exit 0
+# Rescue net: run a couple of minutes after the install and on every boot.
+# The real test is "is something listening on port 22", not "is the unit
+# active": on some provider images sshd runs outside systemd, where the unit
+# is inactive/disabled while SSH works fine. Asking the unit would then
+# neither detect a real outage nor fix one.
+mkdir -p /run/sshd 2>/dev/null
+chmod 0755 /run/sshd 2>/dev/null
+ssh_ok() { ss -tlnH 2>/dev/null | grep -qE '[:.]22([[:space:]]|$)'; }
+under_systemd() { [[ -d /run/systemd/system ]] && ! grep -qa 'container=' /proc/1/environ 2>/dev/null; }
+
+ssh_ok && exit 0
+
+# 1) The unit may just be stopped (or never enabled). Try it first.
+if under_systemd; then
+  systemctl unmask ssh sshd >/dev/null 2>&1
+  systemctl enable ssh >/dev/null 2>&1 || systemctl enable sshd >/dev/null 2>&1
+  systemctl restart ssh >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1
+  sleep 2
+  ssh_ok && { logger -t ssh-guard "sshd restarted through its unit"; exit 0; }
 fi
-for bak in /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config.dpkg-old /etc/ssh/sshd_config.orig /etc/ssh/sshd_config.bak-ssh-only; do
+
+# 2) Still down: the config may be the problem. Put the known-good one back.
+for bak in /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config.dpkg-old \
+           /etc/ssh/sshd_config.orig /etc/ssh/sshd_config.bak-ssh-only; do
   if [[ -f "$bak" ]]; then
     cp -f "$bak" /etc/ssh/sshd_config
-    systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
-    logger -t ssh-guard "sshd was down; restored $bak"
-    exit 0
+    logger -t ssh-guard "sshd down; restored $bak"
+    break
   fi
 done
 grep -qE '^Port[[:space:]]+22$' /etc/ssh/sshd_config 2>/dev/null || echo 'Port 22' >>/etc/ssh/sshd_config
-systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
+mkdir -p /run/sshd 2>/dev/null
+if under_systemd; then
+  systemctl restart ssh >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1
+fi
+sleep 2
+ssh_ok && exit 0
+
+# 3) Last resort, so the operator is never locked out: start sshd directly.
+# A plain login task has no controlling terminal and double-forks itself, so
+# it survives this script exiting. The next reboot uses the unit again.
+pkill -x sshd >/dev/null 2>&1
+setsid /usr/sbin/sshd >/dev/null 2>&1 || command sshd >/dev/null 2>&1
+sleep 2
+if ssh_ok; then
+  logger -t ssh-guard "sshd started directly (systemd unit is not usable on this host)"
+  exit 0
+fi
+logger -t ssh-guard "could not restore sshd; manual fix required"
+exit 1
 GUARD
 chmod 0755 /usr/local/sbin/ssh-guard
+
+# Run the guard again shortly after every boot. If the ssh unit on this host
+# is not usable, this is what brings port 22 back after a reboot, without
+# anyone logging in first.
+cat >/etc/systemd/system/ssh-guard.service <<'EOF'
+[Unit]
+Description=SSH rescue guard (restores sshd if it is not listening)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ssh-guard
+EOF
+
+cat >/etc/systemd/system/ssh-guard.timer <<'EOF'
+[Unit]
+Description=Run the SSH rescue guard 30s after boot
+
+[Timer]
+OnBootSec=30
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload 2>/dev/null
+systemctl enable --now ssh-guard.timer >/dev/null 2>&1 || true
 sed -i 's/#Port 22/Port 22/g' sshd_config
 sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/g' sshd_config
 sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/g' sshd_config
@@ -309,6 +387,18 @@ systemctl daemon-reload
 RESTART_LOG=/var/log/ssh-only-restart.log
 restart_ssh() { systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; }
 ssh_on_22() { ss -tlnH 2>/dev/null | grep -qE '[:.]22([[:space:]]|$)'; }
+# Last resort: on images where the ssh unit is unusable (masked, or sshd was
+# running outside systemd) no systemctl call will ever bring SSH back, and the
+# operator is one closed session away from being locked out. Starting sshd
+# itself keeps port 22 up; the next boot uses the normal unit again.
+start_sshd_direct() {
+  mkdir -p /run/sshd 2>/dev/null
+  chmod 0755 /run/sshd 2>/dev/null
+  pkill -x sshd 2>/dev/null
+  setsid /usr/sbin/sshd >/dev/null 2>&1 || setsid sshd >/dev/null 2>&1
+  sleep 1
+  ssh_on_22
+}
 
 sshd_check=$(sshd -t 2>&1)
 if [[ -n "$sshd_check" ]] && ! echo "$sshd_check" | grep -qiE "missing privilege separation|/run/sshd|/var/empty"; then
@@ -356,8 +446,14 @@ else
     if ssh_on_22 || systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null; then
       print_success "SSH restored from the known-good config."
     else
-      print_error "SSH is NOT running. Your current session stays up; do not close it."
-      print_warn "Recovery from the provider console: cp /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config && systemctl restart ssh"
+      print_warn "ssh could not be restarted through systemd; starting sshd directly as a fallback..."
+      if start_sshd_direct; then
+        print_success "SSH is listening on port 22 again (started directly; the ssh unit is not usable on this host)."
+      else
+        print_error "SSH is NOT running. Your current session stays up; do not close it."
+        print_warn "From the provider console run: mkdir -p /run/sshd && /usr/sbin/sshd"
+        print_warn "If more detail is needed: cat ${RESTART_LOG}"
+      fi
     fi
     print_info "Full details written to ${RESTART_LOG}."
   fi

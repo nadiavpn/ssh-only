@@ -26,6 +26,7 @@ echo "[1/8] Stopping and disabling services..."
 SERVICES=(
     haproxy nginx dropbear ssh-ws slowdns badvpn zivpn squid
     autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
+    ssh-guard.timer
     openvpn-server@server-tcp-1194
     openvpn-server@server-udp-25000
 )
@@ -45,6 +46,9 @@ rm -f /etc/systemd/system/limit-ip-ssh.timer /etc/systemd/system/limit-ip-ssh.se
 rm -f /etc/systemd/system/backup.timer       /etc/systemd/system/backup.service
 rm -f /etc/systemd/system/fixlog.timer       /etc/systemd/system/fixlog.service
 rm -f /etc/systemd/system/clean.timer        /etc/systemd/system/clean.service
+rm -f /etc/systemd/system/ssh-guard.timer    /etc/systemd/system/ssh-guard.service
+# tmpfiles entry that re-creates /run/sshd on every boot.
+rm -f /etc/tmpfiles.d/sshd.conf 2>/dev/null
 systemctl daemon-reload
 
 echo "[3/8] Removing binaries and runtime files..."
