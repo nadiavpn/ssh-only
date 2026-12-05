@@ -208,6 +208,12 @@ sed -i 's/#Port 22/Port 22/g' sshd_config
 sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/g' sshd_config
 sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/g' sshd_config
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' sshd_config
+
+# Keepalive: stops long-lived tunnels from being dropped by NAT/idle timeouts.
+# Same values the risqinf/sshws project uses.
+grep -qE '^ClientAliveInterval' sshd_config || echo 'ClientAliveInterval 30' >>sshd_config
+grep -qE '^ClientAliveCountMax'  sshd_config || echo 'ClientAliveCountMax 3'  >>sshd_config
+grep -qE '^TCPKeepAlive'         sshd_config || echo 'TCPKeepAlive yes'       >>sshd_config
 # Banner: only reference /etc/issue.net when the file exists. sshd refuses to
 # start if the Banner file is missing ("Unable to open ... No such file"),
 # so pointing at a file that is written later in the install would break the
@@ -500,7 +506,7 @@ After=network.target rsyslog.service
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dropbear -F -p 109 -p 143 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
+ExecStart=/usr/sbin/dropbear -F -R -B -p 109 -p 143 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
 Restart=always
 
 [Install]
@@ -960,8 +966,9 @@ frontend tls_in
     bind *:8443 ssl crt /etc/haproxy/haproxy.pem
     bind *:2083 ssl crt /etc/haproxy/haproxy.pem
     mode tcp
-    # Wait for the ClientHello so SNI and the first bytes are readable.
-    tcp-request inspect-delay 5s
+    # 500ms is enough: a TLS ClientHello always arrives whole, and a long
+    # delay makes every connection feel slow to start.
+    tcp-request inspect-delay 500ms
     tcp-request content accept if { req_ssl_hello_type 1 }
     tcp-request content accept if WAIT_END
 
