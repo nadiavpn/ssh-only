@@ -136,8 +136,9 @@ Download the client binary for your users via menu -> `7`.
 | Service | Ports |
 |---------|-------|
 | OpenSSH | 22, 3303, 222, 2269, 777, 444, 555, 999, 1000 |
-| Dropbear | 90, 109 (109 is where WS/SlowDNS forward) |
+| Dropbear | 90, 109, 143 (109 is where WS/SlowDNS forward) |
 | WS / Any TLS | 443, 8443, 2083 |
+| SSH Direct (TLS) | 443, 447 (stream starting with `SSH-` goes to Dropbear) |
 | WS / Any plain | 80, 8080, 2082, 8880 |
 | SSH-WebSocket direct | 8888 |
 | BadVPN UDPGW | 7300 |

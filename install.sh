@@ -500,7 +500,7 @@ After=network.target rsyslog.service
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dropbear -F -p 109 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
+ExecStart=/usr/sbin/dropbear -F -p 109 -p 143 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
 Restart=always
 
 [Install]
@@ -553,7 +553,7 @@ ISSUE_EOF
   systemctl daemon-reload
   systemctl enable dropbear --now >/dev/null 2>&1
   check_service dropbear
-  print_success "Dropbear installed and running on ports 90 and 109."
+  print_success "Dropbear installed and running on ports 90, 109 and 143."
 }
 
 print_header
@@ -946,24 +946,40 @@ frontend http_in
     bind *:2082
     bind *:8880
     mode tcp
+    tcp-request inspect-delay 500ms
+    acl is_acme req.payload(0,512)  -m sub /.well-known/acme-challenge/
+    acl is_api  req.payload(0,1024) -m sub /api/
+    tcp-request content accept if { req.len gt 0 }
+    use_backend nginx_http if is_acme
+    use_backend nginx_http if is_api
     default_backend nginx_http
 
 frontend tls_in
-    bind *:443 ssl crt /etc/haproxy/haproxy.pem
+    bind *:443  ssl crt /etc/haproxy/haproxy.pem alpn http/1.1
+    bind *:447  ssl crt /etc/haproxy/haproxy.pem
     bind *:8443 ssl crt /etc/haproxy/haproxy.pem
     bind *:2083 ssl crt /etc/haproxy/haproxy.pem
     mode tcp
-    # Wait for the ClientHello so SNI is readable, then decide the backend.
+    # Wait for the ClientHello so SNI and the first bytes are readable.
     tcp-request inspect-delay 5s
     tcp-request content accept if { req_ssl_hello_type 1 }
     tcp-request content accept if WAIT_END
 
+    # Direct SSH over TLS: the decrypted stream starts with "SSH-" -> Dropbear.
+    # This is the "SSH SSL / SSH Direct" mode the VPN apps offer.
+    acl is_direct_ssh req.payload(0,4) -m str SSH-
+    # ACME challenge and the REST API are served by nginx.
+    acl is_acme       req.payload(0,512)  -m sub /.well-known/acme-challenge/
+    acl is_api        req.payload(0,1024) -m sub /api/
     # SNI routing: our own hostnames get the web/WS stack, anything else
     # (any SNI the client invents) is tunnelled to SSH.
     acl sni_our_host  req_ssl_sni -i ${sni_main} ${sni_www}
     # Fallback sniff for clients that do not send SNI.
-    acl is_http       req.payload(0,10)  -m reg -i ^(GET|POST|HEAD|PUT|OPTIONS|DELETE|PATCH|TRACE|CONNECT)
+    acl is_http       req.payload(0,10) -m reg -i ^(GET|POST|HEAD|PUT|OPTIONS|DELETE|PATCH|TRACE|CONNECT)
 
+    use_backend ssh_direct if is_direct_ssh
+    use_backend nginx_http if is_acme
+    use_backend nginx_http if is_api
     use_backend nginx_http if sni_our_host
     use_backend nginx_http if is_http
     default_backend ssh_direct

@@ -73,10 +73,10 @@ ssh_print_cli() {
   ui_kv "Expired"   "$exp_disp"
   ui_rule
   ui_kv "OpenSSH"   "22, 3303, 222, 2269, 777, 444, 555, 999, 1000"
-  ui_kv "Dropbear"  "90, 109"
+  ui_kv "Dropbear"  "90, 109, 143"
   ui_kv "WS HTTP"   "80, 8080, 2082, 8880, 8888"
   ui_kv "WS TLS"    "443, 8443, 2083"
-  ui_kv "SSH SSL"   "443"
+  ui_kv "SSH SSL"   "443, 447 (direct)"
   ui_kv "BadVPN"    "7300 (UDPGW)"
   ui_kv "OpenVPN"   "1194 (TCP), 25000 (UDP)"
   ui_rule
@@ -116,10 +116,10 @@ ssh_tg_text() {
 <b>Expired   :</b> <code>${exp_disp}</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
 <b>Port OpenSSH :</b> <code>22, 3303, 222, 2269, 777, 444, 555, 999, 1000</code>
-<b>Port Dropbear :</b> <code>90, 109</code>
+<b>Port Dropbear :</b> <code>90, 109, 143</code>
 <b>Port WS HTTP :</b> <code>80, 8888</code>
 <b>Port WS TLS  :</b> <code>443</code>
-<b>Port SSH SSL :</b> <code>443</code>
+<b>Port SSH SSL :</b> <code>443, 447 (direct)</code>
 <b>Port BadVPN  :</b> <code>7300</code>
 <b>Port OpenVPN :</b> <code>1194 (TCP), 25000 (UDP)</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>

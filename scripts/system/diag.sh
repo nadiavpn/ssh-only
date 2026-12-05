@@ -63,8 +63,10 @@ diag() {
   check_port tcp 1000 "OpenSSH 1000"
   check_port tcp 109 Dropbear
   check_port tcp 90 "Dropbear 90"
+  check_port tcp 143 "Dropbear 143"
   check_port tcp 80 HTTP
   check_port tcp 443 "TLS/SSL"
+  check_port tcp 447 "SSH direct TLS"
   check_port tcp 8443 "TLS 8443"
   check_port tcp 2083 "Any 2083"
   check_port tcp 8080 "HTTP 8080"
