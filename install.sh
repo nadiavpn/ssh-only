@@ -499,20 +499,46 @@ badvpn_install_logic() {
   if [[ -x /etc/badvpn/badvpn-udpgw ]]; then
     print_success "BadVPN UDPGW already built."
   else
-    apt-get install -y build-essential cmake git libssl-dev >/dev/null 2>&1
-    local tmp; tmp=$(mktemp -d)
+    apt-get install -y build-essential gcc make cmake git libssl-dev >/dev/null 2>&1
+    local tmp log
+    tmp=$(mktemp -d)
+    log=/var/log/badvpn-build.log
+
     if git clone --depth 1 --branch 1.999.130 https://github.com/ambrop72/badvpn.git "$tmp/badvpn" >/dev/null 2>&1; then
-      mkdir -p "$tmp/badvpn/build"
-      if (cd "$tmp/badvpn/build" && \
-          cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 >/dev/null 2>&1 && \
-          make -j"$(nproc)" >/dev/null 2>&1); then
-        install -m 0755 "$tmp/badvpn/build/udpgw/badvpn-udpgw" /etc/badvpn/badvpn-udpgw
-        print_success "BadVPN UDPGW compiled."
+      local built=""
+
+      # Method 1 (preferred): the repo's own cmake-free compiler. This avoids
+      # cmake >= 3.31, which rejects badvpn's "cmake_minimum_required(2.8)".
+      print_info "Trying direct gcc build (compile-udpgw.sh)..."
+      if ( cd "$tmp/badvpn" && \
+           SRCDIR="$tmp/badvpn" CC=gcc ENDIAN=little KERNEL=2.6 \
+           bash compile-udpgw.sh >"$log" 2>&1 && [[ -x udpgw ]] ); then
+        install -m 0755 "$tmp/badvpn/udpgw" /etc/badvpn/badvpn-udpgw
+        built="yes"
+        print_success "BadVPN UDPGW compiled (direct gcc)."
       else
-        print_error "BadVPN build failed (cmake/make)."
+        print_warn "Direct build failed; trying cmake..."
+
+        # Method 2: cmake with the modern-cmake compatibility flag.
+        mkdir -p "$tmp/badvpn/build"
+        if ( cd "$tmp/badvpn/build" && \
+             cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 \
+                      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >>"$log" 2>&1 && \
+             make -j"$(nproc)" >>"$log" 2>&1 && \
+             [[ -x udpgw/badvpn-udpgw ]] ); then
+          install -m 0755 "$tmp/badvpn/build/udpgw/badvpn-udpgw" /etc/badvpn/badvpn-udpgw
+          built="yes"
+          print_success "BadVPN UDPGW compiled (cmake)."
+        fi
+      fi
+
+      if [[ -z "$built" ]]; then
+        print_error "BadVPN build failed. Last lines of ${log}:"
+        tail -n 15 "$log" 2>/dev/null | sed 's/^/    /'
+        print_warn "The rest of the install continues; UDPGW stays unavailable."
       fi
     else
-      print_error "Could not download BadVPN source from GitHub."
+      print_error "Could not download BadVPN source from GitHub (no internet?)."
     fi
     rm -rf "$tmp"
   fi
@@ -536,8 +562,13 @@ WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
     systemctl enable badvpn --now >/dev/null 2>&1
-    check_service badvpn
-    print_success "BadVPN UDPGW running on 127.0.0.1:7300."
+    if svc_badge badvpn 2>/dev/null | grep -q "ON" || systemctl is-active --quiet badvpn; then
+      print_success "BadVPN UDPGW running on 127.0.0.1:7300."
+    else
+      print_warn "BadVPN service did not start; check: journalctl -u badvpn -n 19"
+    fi
+  else
+    print_warn "BadVPN binary not available, service not created (install continues)."
   fi
 }
 
