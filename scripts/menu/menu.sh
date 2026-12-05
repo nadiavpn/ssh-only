@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ========================================================
-# Project: SSH-Only VPN Script by risqinf
+# Project: Nadia VPN SSH Only
 # Description: SSH Only Management System Main Menu
 # Developed for Debian 13 / Ubuntu 22.04 / 24.04
 # ========================================================
@@ -120,7 +120,7 @@ tyest=$(echo "$TRAFIK" | cut -d'|' -f2)
 tmon=$(echo "$TRAFIK" | cut -d'|' -f3)
 
 clear
-ui_header "SSH ONLY VPN MANAGER"
+ui_header "NADIA VPN SSH ONLY"
 ui_kv "OS"       "$OS1"
 ui_kv "IP"       "$IPVPS"
 ui_kv "Domain"   "$DOMAIN"

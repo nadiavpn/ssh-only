@@ -1,6 +1,6 @@
-# SSH-Only VPN & Tunneling AutoScript
+# Nadia VPN SSH Only
 
-Enterprise-grade SSH management system for **Debian 13 (trixie)** and **Ubuntu 22.04 / 24.04**.
+Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.04 / 24.04**.
 
 > The installer aborts on any other OS. RHEL / CentOS / AlmaLinux are not supported.
 

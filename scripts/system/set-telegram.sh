@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ========================================================
-# Project: SSH-Only VPN Script by risqinf
+# Project: Nadia VPN SSH Only
 # Description: Configure Telegram bot token + admin chat id (for notifications/backup)
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/risqinf/ssh-only
@@ -60,7 +60,7 @@ tg_menu() {
       sleep 1; tg_menu ;;
     3)
       if tg_is_configured; then
-        if tg_send "<b>[SSH-Only]</b> Test message OK from <code>$(get_domain)</code>."; then
+        if tg_send "<b>[Nadia VPN SSH Only]</b> Test message OK from <code>$(get_domain)</code>."; then
           ok "Test message sent. Check your Telegram."
         else
           err "Send failed. Verify token/chat id and server internet access."

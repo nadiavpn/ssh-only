@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ========================================================
-# Project: SSH-Only VPN Script by risqinf
+# Project: Nadia VPN SSH Only
 # Description: Encrypted backup (SQLite DB + config) sent to Telegram
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/risqinf/ssh-only
@@ -45,7 +45,7 @@ rm -rf "$work"
 
 if [[ ! -f "$zip_file" ]]; then err "Failed to create backup archive."; exit 1; fi
 
-caption="[OK] Backup SSH-Only
+caption="[OK] Backup Nadia VPN SSH Only
 File   : $(basename "$zip_file")
 Domain : ${domain}
 IP     : ${ipsaya}

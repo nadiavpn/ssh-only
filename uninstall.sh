@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ========================================================
-# Project: SSH-Only VPN Script by risqinf
-# Description: System Uninstaller for SSH-Only
+# Project: Nadia VPN SSH Only
+# Description: System Uninstaller for Nadia VPN SSH Only
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/risqinf/ssh-only
 # ========================================================
 clear
 echo ""
-echo -e "\e[0;41;36m                 SSH-ONLY UNINSTALLER                       \e[0m"
+echo -e "\e[0;41;36m                 NADIA VPN SSH ONLY - UNINSTALLER                       \e[0m"
 echo ""
 
 if [[ $EUID -ne 0 ]]; then
@@ -15,7 +15,7 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
-echo -e "\e[31mWARNING: This removes ALL SSH-Only configs, accounts, and database!\e[0m"
+echo -e "\e[31mWARNING: This removes ALL Nadia VPN SSH Only configs, accounts, and database!\e[0m"
 read -rp "Type 'yes' to proceed: " confirm
 if [[ "$confirm" != "yes" ]]; then
     echo "Uninstallation cancelled."

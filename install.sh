@@ -1,6 +1,6 @@
 #!/bin/bash
 # ========================================================
-# Project: SSH-Only VPN Script by risqinf
+# Project: Nadia VPN SSH Only
 # Description: AutoScript SSH & Tunneling Management System
 # Developed for Debian 13 / Ubuntu 22.04 / Ubuntu 24.04
 # Version: 2.1.0
@@ -25,7 +25,7 @@ LIGHT='\033[0;37m'
 print_header() {
   clear
   echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-  echo -e "${PURPLE}         ◎ ENTERPRISE SSH-ONLY VPN INSTALLER ◎              ${NC}"
+  echo -e "${PURPLE}         ◎ NADIA VPN SSH ONLY - INSTALLER ◎              ${NC}"
   echo -e "${PURPLE}                    version ${AS_VERSION}                     ${NC}"
   echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 }
@@ -242,7 +242,7 @@ REPO_BRANCH="main"
 REPO_TARBALL="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${REPO_BRANCH}.tar.gz"
 
 menu_install_logic() {
-  print_info "Installing SSH-Only management scripts & libraries..."
+  print_info "Installing Nadia VPN SSH Only management scripts & libraries..."
 
   local srcdir=""
   local tmpdir=""
@@ -813,7 +813,7 @@ EOF
 
 cat >/etc/systemd/system/clean.service <<'EOF'
 [Unit]
-Description=Cache & log cleaner (SSH-Only)
+Description=Cache & log cleaner (Nadia VPN SSH Only)
 
 [Service]
 Type=oneshot

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ========================================================
-# Project: SSH-Only VPN Script by risqinf
+# Project: Nadia VPN SSH Only
 # Description: Renew SSH account
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/risqinf/ssh-only
