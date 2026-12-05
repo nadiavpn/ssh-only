@@ -151,6 +151,7 @@ ui_opt 7 "Dropbear Manager"
 ui_opt 8 "Domain & Certificate"
 ui_opt 9 "SlowDNS (SSH over DNS)"
 ui_opt 00 "Banner SSH"
+ui_opt 10 "Update Script"
 ui_opt x "Exit"
 ui_foot
 
@@ -167,5 +168,6 @@ case $mm in
 9) clear ; run_cc ; menu-slowdns ;;
 x|X) clear ; exit 0 ;;
 00) clear ; run_cc ; menu-banner ;;
+10) clear ; run_cc ; menu-update ;;
 *) echo "Invalid option, please try again." ; sleep 1 ; menu ;;
 esac

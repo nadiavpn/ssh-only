@@ -166,6 +166,7 @@ menu_update() {
   ui_opt 1 "Check for update"
   ui_opt 2 "Update now (force)"
   ui_opt 3 "Update info / what gets updated"
+  ui_opt 4 "Reinstall (jalankan installer penuh)"
   ui_rule
   ui_opt 0 "Back to System Menu"
   ui_foot
@@ -174,6 +175,7 @@ menu_update() {
     1) check_update ; menu_update ;;
     2) do_update ; menu_update ;;
     3) show_info ; menu_update ;;
+    4) menu-reinstall ;;
     0|x|X) clear ; menu-system ;;
     *) err "Invalid option."; sleep 1; menu_update ;;
   esac

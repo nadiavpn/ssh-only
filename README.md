@@ -167,6 +167,7 @@ Main menu:
 | 8 | Domain & Certificate |
 | 9 | SlowDNS (SSH over DNS) |
 | 00 | Banner SSH (/etc/issue.net) |
+| 10 | Update Script (same as System -> 11) |
 
 System menu (`5`):
 
