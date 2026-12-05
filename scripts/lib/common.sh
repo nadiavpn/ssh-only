@@ -107,6 +107,25 @@ get_ip() {
   fi
 }
 
+# Public IPv4 of this server, for anything a CLIENT has to type (config links,
+# subscription text). Deliberately IPv4-only: "curl ifconfig.me" returns the
+# IPv6 address on a dual-stack host, and an IPv6 address in a client config is
+# useless on networks that are IPv4-only. Never invents a value: falls back to
+# the local route, then to the first IPv4 of hostname -I.
+get_public_ip() {
+  local ip=""
+  if command -v curl >/dev/null 2>&1; then
+    ip=$(curl -4 -s --max-time 6 ifconfig.me 2>/dev/null | tr -d '[:space:]')
+  fi
+  if [[ ! "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K[0-9.]+' | head -1)
+  fi
+  if [[ ! "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    ip=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -m1 -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$')
+  fi
+  echo "$ip"
+}
+
 # --- Validation ---
 valid_username() { [[ "$1" =~ ^[a-zA-Z0-9_]{3,32}$ ]]; }
 valid_prefix()   { [[ "$1" =~ ^[a-zA-Z0-9_]{1,16}$ ]]; }

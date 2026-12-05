@@ -84,7 +84,7 @@ vnstat_bytes() {
     ) | "\(.today)|\(.yest)|\(.month)"' 2>/dev/null)
   [ -z "$sums" ] && sums="0|0|0"
 
-  local h
+  # helper for byte -> human readable; defined with h() so the name is clear
   h() { awk -v b="${1:-0}" 'BEGIN{
           if (b+0 >= 1073741824)      printf "%.2f GB", b/1073741824;
           else if (b+0 >= 1048576)    printf "%.2f MB", b/1048576;
@@ -114,7 +114,9 @@ up=$(uptime -p | sed 's/up //')
 OS1=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || echo "Linux OS")
 frem=$(free -h | grep "Mem:" | awk '{print $3 "/" $2}')
 cpu=$(top -bn1 | grep "Cpu(s)" | awk '{print $8"% idle"}')
-IPVPS=$(curl -s ifconfig.me 2>/dev/null || echo "N/A")
+# IPv4 only: see get_public_ip(). The previous call returned the IPv6 address
+# on this dual-stack host, which is not what a client can use.
+IPVPS=$(get_public_ip); [[ -z "$IPVPS" ]] && IPVPS="N/A"
 TRAFIK=$(vnstat_bytes)
 ttoday=$(echo "$TRAFIK" | cut -d'|' -f1)
 tyest=$(echo "$TRAFIK" | cut -d'|' -f2)

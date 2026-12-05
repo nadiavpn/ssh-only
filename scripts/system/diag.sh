@@ -40,7 +40,7 @@ diag() {
   ui_kv "Host"    "$(hostname)"
   ui_kv "Domain"  "$(get_domain)"
   ui_kv "IP lokal" "$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' | head -1)"
-  ui_kv "IP publik" "$(curl -s --max-time 5 ifconfig.me 2>/dev/null || echo '-')"
+  ui_kv "IP publik" "$(get_public_ip | sed 's/^$/-/')"
   ui_rule
 
   ui_label "LAYANAN"
