@@ -338,14 +338,64 @@ fi
 # owns them (SSH over WS/TLS is served there through the proxy).
 # Ports already used by other services are skipped: 109 (Dropbear),
 # 8888 (WS), 7300 (BadVPN), 1194 (OpenVPN), 8081 (API), 53/5300 (SlowDNS).
+#
+# HARD LIMIT: sshd accepts at most 16 listening sockets (MAX_LISTEN_SOCKS),
+# and every "Port" line costs TWO of them - one IPv4 and one IPv6. Nine Port
+# lines are already 18 sockets and sshd refuses to start with "fatal: Too many
+# listen sockets. Enlarge MAX_LISTEN_SOCKS". "sshd -t" does NOT catch this, it
+# only shows up when sshd really runs, which is why it looked like the config
+# was fine. The limit is measured with a real sshd below, and the ports that
+# fit are chosen, so the daemon can always start.
 SSH_PORTS="22 3303 222 2269 777 444 555 999 1000"
+
+# How many Port lines may be used in total (IPv4-only lines count as one).
+ssh_port_budget() {
+  local probe; probe=$(mktemp); local key; key=$(ls /etc/ssh/ssh_host_ed25519_key 2>/dev/null || ls /etc/ssh/ssh_host_rsa_key 2>/dev/null)
+  local n sockets=16
+  if [[ -n "$key" ]]; then
+    for n in 9 8; do
+      { echo "PidFile /tmp/.ssh-only-probe.pid"; echo "HostKey $key"
+        local i=53000
+        while (( i < 53000 + n )); do echo "Port $i"; i=$(( i + 1 )); done; } >"$probe"
+      local plog="$probe.log"; : >"$plog"
+      sshd -f "$probe" -E "$plog" -D >/dev/null 2>&1 &
+      local pid=$!
+      sleep 1
+      kill "$pid" >/dev/null 2>&1; wait "$pid" >/dev/null 2>&1
+      if ! grep -q "Too many listen sockets" "$plog" 2>/dev/null; then
+        sockets=$(( n * 2 ))
+        break
+      fi
+    done
+  fi
+  rm -f "$probe" "$probe.log"
+  echo $(( sockets / 2 ))   # Port lines that fit (each worth two sockets)
+}
+
+PORT_BUDGET=$(ssh_port_budget)
+MAX_PORT_LINES=$(( PORT_BUDGET < 8 ? PORT_BUDGET : 8 ))   # <=8 lines: 16 sockets
+
+# Count the lines that are already there (from a previous install or by hand).
+existing_lines=$(grep -cE '^Port[[:space:]]' sshd_config 2>/dev/null || echo 0)
+added_lines=0
+
 for p in $SSH_PORTS; do
   # 22/3303 belong to sshd itself, so the "in use" test must not skip them.
   if [[ "$p" != "22" && "$p" != "3303" ]] && ss -tlnH 2>/dev/null | grep -qE "[:.]${p} "; then
     print_warn "Port ${p} already in use by another service, skipping."
     continue
   fi
-  grep -qE "^Port[[:space:]]+${p}\$" sshd_config || echo "Port ${p}" >>sshd_config
+  # Already present: it costs sockets but is not a new line.
+  if grep -qE "^Port[[:space:]]+${p}\$" sshd_config; then
+    continue
+  fi
+  if (( existing_lines + added_lines >= MAX_PORT_LINES )); then
+    print_warn "Skipping port ${p}: sshd allows only ${MAX_PORT_LINES} Port lines (${PORT_BUDGET}x2 sockets)."
+    print_info "Ports already in sshd_config: $(grep -E '^Port[[:space:]]' sshd_config | awk '{print $2}' | tr '\n' ' ')"
+    continue
+  fi
+  echo "Port ${p}" >>sshd_config
+  added_lines=$(( added_lines + 1 ))
 done
 
 # Safety: never leave a broken sshd_config behind.
@@ -419,6 +469,9 @@ systemctl daemon-reload
 RESTART_LOG=/var/log/ssh-only-restart.log
 restart_ssh() { systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; }
 ssh_on_22() { ss -tlnH 2>/dev/null | grep -qE '[:.]22([[:space:]]|$)'; }
+# sshd can be serving other ports while 22 is gone, so "nothing on 22" does
+# not mean "no SSH". Used to avoid a false alarm that sounds like a lockout.
+ssh_anywhere() { ss -tlnH 2>/dev/null | grep -qE '[:.](22|3303|222|2269|777|444|555|999|1000)([[:space:]]|$)'; }
 # Last resort: on images where the ssh unit is unusable (masked, or sshd was
 # running outside systemd) no systemctl call will ever bring SSH back, and the
 # operator is one closed session away from being locked out. Starting sshd
@@ -429,11 +482,11 @@ start_sshd_direct() {
   pkill -x sshd 2>/dev/null
   setsid /usr/sbin/sshd >/dev/null 2>&1 || setsid sshd >/dev/null 2>&1
   sleep 1
-  ssh_on_22
+  ssh_on_22 || ssh_anywhere
 }
 
 sshd_check=$(sshd -t 2>&1)
-if [[ -n "$sshd_check" ]] && ! echo "$sshd_check" | grep -qiE "missing privilege separation|/run/sshd|/var/empty"; then
+if [[ -n "$sshd_check" ]] && ! echo "$sshd_check" | grep -qiE "missing privilege separation|/run/sshd|/var/empty|too many listen sockets"; then
   print_warn "sshd_config does not validate; restoring the known-good copy before restarting."
   echo "$sshd_check" | head -n 3 | sed 's/^/    /'
   if [[ -f /etc/ssh/sshd_config.ssh-only.bak ]]; then
@@ -457,16 +510,40 @@ else
     echo "--- journal ---";            journalctl -u ssh -u sshd -n 20 --no-pager 2>&1
   } >>"$RESTART_LOG" 2>&1
 
-  if ssh_on_22; then
-    # The unit did not come back, but something is already serving port 22 and
-    # the config is valid. Report that honestly instead of "SSH is down": on
-    # this host the ssh unit itself is the problem, not the install.
+  # Did sshd itself reject the file? sshd -t is not that test: it also reports
+  # runtime directory and "Too many listen sockets" problems, and the latter is
+  # caused by our own Port lines rather than by anything wrong in the file.
+  too_many=$(journalctl -u ssh -u sshd -n 30 --no-pager 2>/dev/null | grep -c "Too many listen sockets")
+  cfg_rejected=0
+  if command -v sshd >/dev/null 2>&1; then
+    err_txt=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>&1 >/dev/null)
+    [[ -n "$err_txt" ]] && cfg_rejected=1
+  fi
+
+  if (( too_many > 0 )); then
+    print_error "sshd refused the port list: too many listen sockets."
+    print_info "sshd allows at most ${PORT_BUDGET} Port lines (each one costs an IPv4 and an IPv6 socket)."
+    cur=$(grep -E '^Port[[:space:]]' /etc/ssh/sshd_config 2>/dev/null | awk '{print $2}' | tr '\n' ' ')
+    print_info "Currently: ${cur}"
+    print_info "Fix: keep at most ${MAX_PORT_LINES} Port lines, then: systemctl restart ssh"
+  elif ssh_on_22; then
     print_warn "The ssh unit did not restart, but sshd is already listening on port 22."
     print_info "Config is valid, so your access is not at risk. Unit: $(systemctl is-enabled ssh 2>/dev/null)/$(systemctl is-active ssh 2>/dev/null)"
     print_info "Full details written to ${RESTART_LOG}."
+  elif ssh_anywhere; then
+    print_warn "Port 22 is not listening, but sshd is serving another SSH port:"
+    print_info "  $(ss -tlnp 2>/dev/null | grep -E '[:.](3303|222|2269|777|444|555|999|1000)([[:space:]]|$)' | awk '{print $4}' | tr '\n' ' ')"
+    print_info "Your access is still fine. This is why the earlier wording was wrong."
+  elif (( cfg_rejected == 0 )); then
+    # Nothing on any port, but the file is accepted: keep it. Reverting a
+    # healthy config is what silently dropped the extra ports and the Banner.
+    print_error "ssh did not start and no SSH port is listening."
+    print_info "The config itself is accepted, so it is kept as is."
+    print_warn "From the provider console run: mkdir -p /run/sshd && /usr/sbin/sshd -D -e"
+    print_warn "Detail: cat ${RESTART_LOG}"
   else
     print_error "Could not restart SSH and nothing is listening on port 22."
-    sshd -t 2>&1 | head -n 5 | sed 's/^/    /'
+    echo "$err_txt" | head -n 5 | sed 's/^/    /'
     print_info "Restoring the known-good config and retrying..."
     for bak in /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config.dpkg-old; do
       if [[ -f "$bak" ]]; then
@@ -475,7 +552,7 @@ else
         break
       fi
     done
-    if ssh_on_22 || systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null; then
+    if ssh_on_22 || ssh_anywhere || systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null; then
       print_success "SSH restored from the known-good config."
     else
       print_warn "ssh could not be restarted through systemd; starting sshd directly as a fallback..."

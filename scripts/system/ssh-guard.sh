@@ -36,6 +36,35 @@ config_ok() {
   [[ -z "$(sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>&1 >/dev/null)" ]]
 }
 
+# sshd takes at most 16 listen sockets and every "Port" line costs two (IPv4
+# and IPv6). More lines than that make it refuse to start with "fatal: Too
+# many listen sockets", and "sshd -t" does not catch it. Restoring the backup
+# in that case would not help either, because the backup has the same lines,
+# so the extra Port lines are trimmed first, newest ones last kept.
+sockets_ok() {
+  local n; n=$(grep -cE '^Port[[:space:]]' /etc/ssh/sshd_config 2>/dev/null || echo 0)
+  (( n <= 8 ))
+}
+
+trim_extra_ports() {
+  local n; n=$(grep -cE '^Port[[:space:]]' /etc/ssh/sshd_config 2>/dev/null || echo 0)
+  (( n <= 8 )) && return 0
+  local p
+  # keep port 22 unconditionally, then the first configured ones
+  local lines; lines=$(grep -E '^Port[[:space:]]' /etc/ssh/sshd_config | awk '{print $2}')
+  local out="22" c=1
+  for p in $lines; do
+    [[ "$p" == "22" ]] && continue
+    (( c >= 8 )) && break
+    out="$out $p"; c=$(( c + 1 ))
+  done
+  sed -i '/^Port[[:space:]]/d' /etc/ssh/sshd_config
+  for p in $out; do echo "Port $p" >>/etc/ssh/sshd_config; done
+  grep -qE '^Port[[:space:]]+22$' /etc/ssh/sshd_config || echo 'Port 22' >>/etc/ssh/sshd_config
+  logger -t ssh-guard "trimmed Port lines to $(grep -cE '^Port[[:space:]]' /etc/ssh/sshd_config) (sshd socket limit)"
+  return 0
+}
+
 ssh_ok && exit 0
 
 # 1) The unit may just be stopped (or never enabled). Try it first.
@@ -58,6 +87,14 @@ fi
 # back. Never touch a healthy sshd_config (the earlier guard did, which is how
 # a working install ended up with bare OpenSSH defaults: no Port lines, no
 # Banner; port 22 survived only through systemd socket activation).
+# Too many Port lines is not a broken config in the usual sense: the file is
+# fine, there are just more ports than sshd can open. Trim instead of
+# reverting, otherwise the (good) config is replaced by an older good one and
+# the extra ports silently disappear.
+if ! sockets_ok; then
+  trim_extra_ports
+fi
+
 if ! config_ok; then
   for bak in /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config.dpkg-old \
              /etc/ssh/sshd_config.orig /etc/ssh/sshd_config.bak-ssh-only; do
