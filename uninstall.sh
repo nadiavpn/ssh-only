@@ -119,10 +119,13 @@ echo "[6/8] Removing configs, database, and directories..."
 rm -rf /etc/ssh-only
 rm -f  /etc/nginx/nadia.conf
 if [[ -f /etc/nginx/nginx.conf ]] && grep -q "nadia.conf" /etc/nginx/nginx.conf; then
-    if [[ -f /etc/nginx/nginx.conf.rpmsave ]]; then
-        mv -f /etc/nginx/nginx.conf.rpmsave /etc/nginx/nginx.conf
+    # Debian has no .rpmsave: put back the copy the installer saved, if it is
+    # the packaged one, otherwise let dpkg write the stock file again.
+    if [[ -f /etc/nginx/nginx.conf.orig ]] && ! grep -q "nadia.conf" /etc/nginx/nginx.conf.orig; then
+        mv -f /etc/nginx/nginx.conf.orig /etc/nginx/nginx.conf
     else
-        rm -f /etc/nginx/nginx.conf
+        rm -f /etc/nginx/nginx.conf /etc/nginx/nginx.conf.orig
+        apt-get install -y --reinstall -o Dpkg::Options::=--force-confmiss nginx-common >/dev/null 2>&1
     fi
 fi
 rm -f  /etc/haproxy/haproxy.cfg
@@ -133,8 +136,9 @@ rm -rf /etc/openvpn
 rm -rf /var/www/html/nadia
 
 echo "[7/8] Cleaning up crontab and profile..."
+# Match only our commands: "/ backup/" also deleted the admin's own jobs.
 for pat in xp-ssh limit-ip-ssh backup fixlog; do
-    sed -i "/ $pat/d" /etc/crontab 2>/dev/null
+    sed -i "\\#/usr/local/sbin/${pat}\\([[:space:]]\\|\$\\)#d" /etc/crontab 2>/dev/null
 done
 systemctl restart crond 2>/dev/null || true
 # Put back the stock Debian login profile. Emptying the file would stop SSH
@@ -184,7 +188,14 @@ echo "[8/8] Cleaning up leftover firewall rules from older versions..."
 nft delete table inet ssh_only 2>/dev/null
 nft delete table ip ssh_only_nat 2>/dev/null
 rm -f /etc/nftables.d/ssh-only-filter.nft /etc/nftables.d/ssh-only-nat.nft 2>/dev/null
-systemctl disable --now nftables 2>/dev/null
+# net-guard's own table and service.
+systemctl disable --now net-guard.service 2>/dev/null
+nft delete table inet ssh_only_guard 2>/dev/null
+rm -f /etc/systemd/system/net-guard.service
+systemctl daemon-reload 2>/dev/null
+# nftables.service is NOT stopped: its ExecStop flushes the whole ruleset,
+# fail2ban's and the provider's rules included.
+rm -f /etc/letsencrypt/renewal-hooks/{deploy,pre,post}/ssh-only.sh 2>/dev/null
 echo "  done (firewall left as your provider set it)."
 
 echo ""

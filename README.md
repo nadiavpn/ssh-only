@@ -6,7 +6,7 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
 
 ## Features
 
-- **SSH Stack**: OpenSSH (22, 3303, 222, 2269, 777, 444, 555, 999, 1000), Dropbear SSH (90 and 109, built from source, 2019.78), GO-TUNNEL PRO SSH-WebSocket (80, 443, 8888), BadVPN UDPGW (7300), OpenVPN TCP (1194).
+- **SSH Stack**: OpenSSH (22, 3303, 222, 2269, 777, 444, 555, 999), Dropbear SSH (90 and 109, built from source, 2019.78), GO-TUNNEL PRO SSH-WebSocket (80, 443, 8888), BadVPN UDPGW (7300), OpenVPN TCP (1194).
 
   Ports 80 and 443 are served by HAProxy, so SSH on those goes through it as
   WS/TLS rather than through sshd directly. Port 109 is kept because the SSH
@@ -21,8 +21,8 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   badvpn's `cmake_minimum_required(2.8)`. Output goes to
   `/var/log/badvpn-build.log`; if both builds fail, the installer prints the
   last lines and continues — only UDPGW stays unavailable.
-- **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 and udp/5300 -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
-- **UDP Custom (ziVPN)**: UDP tunnelling server for the ziVPN Tunnel app. Menu: System -> 12. Binary from `zahidbd2/udp-zivpn` v1.4.9 (`/usr/local/bin/zivpn`), config in `/etc/zivpn/config.json`, service `zivpn.service`. Default `listen` is `:36712` (a single free high port). A range like `1-65535` also works but swallows udp/53 and 5300 (SlowDNS) and 7300 (BadVPN), so change it in the menu if you use a wide range. Password defaults to `zi` and can be changed in the menu.
+- **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 (udp/5300 is redirected to it) -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
+- **UDP Custom (ziVPN)**: UDP tunnelling server for the ziVPN Tunnel app. Menu: System -> 12. Binary from `zahidbd2/udp-zivpn` v1.4.9 (`/usr/local/bin/zivpn`), config in `/etc/zivpn/config.json`, service `zivpn.service`. Default `listen` is `:36712` (a single free high port). A range (e.g. `20000-30000`) also works; the menu refuses one that includes udp/53 or 5300, which SlowDNS needs. The installer generates a random password and prints it; change it in the menu. (`zi`, the app's public default, is never used: anyone could use a server that kept it.) The config holds customer passwords, so it is `chmod 600`.
 
   Note on `1-65535`: that range includes the ports SlowDNS and BadVPN use. The
   panel warns about it, and menu option 4 lets you set a narrower range (for
@@ -81,6 +81,13 @@ The installer does **not** ask for any password:
   cat /etc/ssh-only/backup.pass
   ```
 
+  Backups hold the account database and Telegram settings, not
+  `/etc/passwd` or `/etc/shadow`: restore recreates the active SSH accounts
+  from the database instead of overwriting the system's user files. Restoring
+  a backup from another server asks for that server's password (it is in the
+  Telegram caption of each backup). Without Telegram configured the hourly
+  backup is skipped, not failed.
+
 The only thing it asks for is the domain name used for TLS and routing.
 
 ### Command Usage
@@ -125,9 +132,10 @@ Download the client binary for your users via menu -> `7`.
 
 ### Notes
 
-- The server listens on `udp/53` (the NS delegation target) and also on
-  `udp/5300`. No firewall rule is added by the script; if your provider
-  firewall blocks these ports, open them there.
+- `dnstt-server` listens on `udp/53` (the NS delegation target). It accepts
+  only one `-udp` address (the last one wins), so `udp/5300` is redirected
+  to 53 by [net-guard](#net-guard) instead of being a second listener. If
+  your provider firewall blocks these ports, open them there.
 - Keys live in `/etc/slowdns/` (`server.key`, `server.pub`). Regenerating keys
   invalidates existing client configs.
 
@@ -135,18 +143,18 @@ Download the client binary for your users via menu -> `7`.
 
 | Service | Ports |
 |---------|-------|
-| OpenSSH | 22, 3303, 222, 2269, 777, 444, 555, 999, 1000 |
+| OpenSSH | 22, 3303, 222, 2269, 777, 444, 555, 999 |
 | Dropbear | 90, 109, 143 (109 is where WS/SlowDNS forward) |
 | WS / Any TLS | 443, 8443, 2083 |
 | SSH Direct (TLS) | 443, 447 (stream starting with `SSH-` goes to Dropbear) |
 | WS / Any plain | 80, 8080, 2082, 8880 |
 | SSH-WebSocket direct | 8888 |
-| BadVPN UDPGW | 7300 |
-| SlowDNS (DNSTT, udp) | 53, 5300 |
+| BadVPN UDPGW | 7300 (local only: clients reach it inside the SSH tunnel) |
+| SlowDNS (DNSTT, udp) | 53 (5300 redirected to 53) |
 | OpenVPN TCP | 1194 |
 | OpenVPN UDP | 25000 |
-| Squid Proxy | 3128 |
-| ssh-ws REST API | 8081 |
+| Squid Proxy | 3128 (relays to this server only) |
+| ssh-ws REST API | 8081 (local only, see [net-guard](#net-guard)) |
 | UDP Custom (ziVPN) | udp 36712 by default (any port/range you set) |
 
 Not yet included (needs its own component): OHP (9080/9088).
@@ -266,14 +274,21 @@ certbot certonly --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/
 
 The token is created in the Cloudflare dashboard (My Profile -> API Tokens,
 "Edit zone DNS" for the domain) and never has to touch the server otherwise.
-After either method, copy the result into place and restart HAProxy:
+After either method, install it with:
 
 ```bash
-cp /etc/letsencrypt/live/<domain>/fullchain.pem /etc/ssh-only/xray.crt
-cp /etc/letsencrypt/live/<domain>/privkey.pem   /etc/ssh-only/xray.key
-cat /etc/ssh-only/xray.crt /etc/ssh-only/xray.key > /etc/haproxy/haproxy.pem
-systemctl restart haproxy
+cert-deploy
 ```
+
+`cert-deploy` checks the certificate and key, copies them to
+`/etc/ssh-only/xray.*` and `/etc/haproxy/haproxy.pem`, validates the HAProxy
+config (putting the old file back if it fails) and **reloads** HAProxy, so
+nobody is disconnected. It also runs after every automatic renewal, through
+`/etc/letsencrypt/renewal-hooks/deploy/ssh-only.sh`; the matching `pre` and
+`post` hooks stop and start HAProxy around standalone renewals only. The
+installer does not stop HAProxy at all while the current certificate has more
+than 30 days left. `menu` -> Domain & Certificate -> Renew does the standalone
+issuance above, asks first, and never deletes the certificate in use.
 
 The nginx fallback in the HAProxy `http_in` frontend (`use_backend nginx_http
 if is_acme`) does not take effect on this setup. Verified on HAProxy 3.0.11 by
@@ -294,7 +309,7 @@ clients, so it lives behind a menu you have to walk through:
 |--------|--------------|------|
 | 1. fail2ban | Bans an IP for 1 hour after 5 failed SSH logins in 10 minutes. Watches exactly the SSH ports in `sshd_config`, uses the systemd journal as backend, and always ignores loopback and the private ranges. | Low. It cannot lock you out of a session that is already open, and `fail2ban-client set sshd unbanip <IP>` undoes a ban. |
 | 2. Root login | Sets `PermitRootLogin`. "Key only" is the recommended setting. | **Read the warning.** If the provider panel logs in as root with a password, key-only closes that door too. The script refuses the change when `/root/.ssh/authorized_keys` is empty and rolls back a config `sshd` rejects. |
-| 3. Squid 3128 | Switches the proxy from "open to anyone" to "login required", with the username and password you type. | Medium. Clients have to be given the credentials, otherwise their proxy stops working. The old config is restored automatically if `squid -k parse` or the restart fails. |
+| 3. Squid 3128 | Adds a login on top of the default (which already relays only to this server), with the username and password you type. | Medium. Clients have to be given the credentials, otherwise their proxy stops working. The old config is restored automatically if `squid -k parse` or the restart fails. |
 
 `fail2ban` is installed on demand; if the package is unavailable the install
 is aborted with a message instead of leaving a broken jail behind.
@@ -393,13 +408,37 @@ curl -s http://YOUR_SERVER_IP:8081/api/status | jq
 curl -s http://YOUR_SERVER_IP:8081/api/sessions/active | jq
 ```
 
-Port 8081 is open in the nftables allowlist so a website/dashboard can consume
-it. `--api-port 0` in the service disables the API entirely.
+Run these on the server (or through an SSH tunnel: `ssh -L 8081:127.0.0.1:8081
+root@YOUR_SERVER_IP`). `--api-port 0` in the service disables the API entirely.
 
-> **Warning:** the API has **no authentication** by default. Anyone who can reach
-> port 8081 can list usernames, client IPs and bandwidth. If you do not want it
-> public, restrict port 8081 to your dashboard IP, or put nginx with basic auth
-> in front of it (`location /api/ { auth_basic ...; proxy_pass http://127.0.0.1:8081; }`).
+> **The API has no authentication.** Besides listing usernames, client IPs
+> and bandwidth, it has endpoints that create, renew, lock and delete
+> accounts and disconnect sessions (`/api/account/*`, `/api/disconnect`).
+> It is therefore **not reachable from the internet**: [net-guard](#net-guard)
+> drops port 8081 from anything but the server itself.
+
+### net-guard
+
+The ssh-ws engine binds the API (8081) and its UDPGW (7300) on every
+interface. `net-guard.service` loads one nftables table of its own,
+`inet ssh_only_guard`, which:
+
+- drops tcp/8081 and tcp/7300 unless they come from the server itself
+  (tunnel clients reach UDPGW as `127.0.0.1:7300`, so they are unaffected);
+- redirects SlowDNS's udp/5300 to udp/53.
+
+Nothing else in the firewall is read or changed: fail2ban's and your
+provider's rules stay as they are. Commands: `net-guard status`, `net-guard
+check` (print and validate without applying), `net-guard flush` (remove until
+the next boot or apply).
+
+To let a dashboard on another server use the API, list its address in
+`/etc/ssh-only/net-guard.conf` and apply:
+
+```bash
+echo 'API_ALLOW="203.0.113.7"' > /etc/ssh-only/net-guard.conf
+net-guard
+```
 
 ## Cache & Log Cleaner
 
@@ -418,9 +457,13 @@ Once installed on a VPS you do not need to reinstall to get new versions. Open
 - **Update info** — shows what an update replaces.
 
 Update sources, in order: the local git checkout (if present, via `git pull`),
-otherwise the GitHub tarball. Only the management scripts (`/usr/local/sbin`)
-and libraries (`/usr/local/sbin/lib`) are replaced; accounts, the SQLite
-database, TLS certificates and running services are not modified.
+otherwise the GitHub tarball of the exact commit that was checked. A checkout
+with uncommitted changes is refused rather than deployed. `/etc/ssh-only/.commit`
+records the commit that was actually deployed. Only the management scripts
+(`/usr/local/sbin`) and libraries (`/usr/local/sbin/lib`) are replaced, and
+net-guard and the certbot hooks are (re)applied; accounts, the SQLite
+database, TLS certificates and running services are not modified, and nobody
+is disconnected.
 
 ## Reinstalling
 

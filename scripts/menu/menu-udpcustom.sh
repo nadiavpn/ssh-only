@@ -18,7 +18,11 @@ UC_OBFS="zivpn"
 # One free high port by default. NOT "1-65535": that range swallows udp/53 and
 # udp/5300, so SlowDNS (installed by default too) can no longer bind.
 UC_PORT_DEFAULT="36712"
-UC_AUTH_DEFAULT="zi"
+# No fixed default password: "zi" is the public default of the ziVPN app, so
+# anyone could use a server that kept it. A random one is generated instead.
+uc_gen_pass() { tr -dc 'a-z0-9' </dev/urandom | head -c 10; }
+# Kept to JSON-safe characters, since passwords are written into config.json.
+uc_valid_pass() { [[ "$1" =~ ^[A-Za-z0-9._@-]{1,64}$ ]]; }
 
 uc_arch() {
   case "$(uname -m)" in
@@ -92,7 +96,8 @@ uc_write_conf() {
   "auth": { "mode": "passwords", "config": [${arr}] }
 }
 EOF
-  chmod 644 "$UC_CONF"
+  # Customer passwords live here: root only.
+  chmod 600 "$UC_CONF"
 }
 
 uc_write_unit() {
@@ -142,7 +147,16 @@ uc_install() {
   fi
 
   uc_gencert
-  uc_write_conf "$UC_PORT_DEFAULT" "$UC_AUTH_DEFAULT"
+  # Repair keeps the operator's port and passwords. Only a missing config,
+  # or one that still holds nothing but the public default "zi", gets a
+  # fresh random password.
+  local cur_pw; cur_pw="$(uc_passwords)"
+  if [[ ! -f "$UC_CONF" || -z "$cur_pw" || "$cur_pw" == "zi" ]]; then
+    local newpw; newpw="$(uc_gen_pass)"
+    uc_write_conf "$(uc_port | grep -E '^[0-9]+(-[0-9]+)?$' || echo "$UC_PORT_DEFAULT")" "$newpw"
+    ok "Password UDP Custom: ${newpw}  (ubah di menu -> Set password)"
+  fi
+  chmod 600 "$UC_CONF" 2>/dev/null
   uc_write_unit
   uc_sysctl
 
@@ -172,10 +186,17 @@ uc_set_port() {
   ui_rule
   read -rp " Port / range : " listen
   if [[ ! "$listen" =~ ^[0-9]+(-[0-9]+)?$ ]]; then
-    err "Format salah. Contoh: 1-65535 atau 36712."; sleep 1; return
+    err "Format salah. Contoh: 36712 atau 20000-30000."; sleep 1; return
   fi
+  # A range over udp/53 or 5300 takes SlowDNS's ports away.
+  local lo="${listen%-*}" hi="${listen#*-}" p
+  for p in 53 5300; do
+    if (( lo <= p && p <= hi )); then
+      err "Rentang ${listen} memakai udp/${p} (SlowDNS). Pilih rentang lain."; sleep 2; return
+    fi
+  done
   local pw; IFS=',' read -r -a pw <<< "$(uc_passwords)"
-  [[ ${#pw[@]} -eq 0 ]] && pw=("$UC_AUTH_DEFAULT")
+  [[ ${#pw[@]} -eq 0 ]] && pw=("$(uc_gen_pass)")
   uc_write_conf "$listen" "${pw[@]}"
   uc_active && systemctl restart zivpn
   ok "Port diset ke :${listen}"
@@ -185,13 +206,17 @@ uc_set_port() {
 uc_set_pass() {
   clear
   ui_header "SET PASSWORD UDP CUSTOM"
-  ui_kv "Sekarang" "$(uc_passwords | sed 's/^$/zi/')"
-  echo -e " ${WHITE}Boleh beberapa, pisah dengan koma. Contoh: zi,rahasia2${NC}"
+  ui_kv "Sekarang" "$(uc_passwords | sed 's/^$/(kosong)/')"
+  echo -e " ${WHITE}Boleh beberapa, pisah dengan koma. Contoh: rahasia1,rahasia2${NC}"
+  echo -e " ${WHITE}Huruf, angka dan . _ @ - saja.${NC}"
   ui_rule
   read -rp " Password : " inp
   inp="${inp// /}"
   [[ -z "$inp" ]] && { warn "Dibatalkan."; sleep 1; return; }
-  local pw; IFS=',' read -r -a pw <<< "$inp"
+  local pw x; IFS=',' read -r -a pw <<< "$inp"
+  for x in "${pw[@]}"; do
+    uc_valid_pass "$x" || { err "Password tidak valid: ${x}"; sleep 2; return; }
+  done
   uc_write_conf "$(uc_port)" "${pw[@]}"
   uc_active && systemctl restart zivpn
   ok "Password diperbarui (${#pw[@]} entri)."
@@ -269,7 +294,7 @@ menu_udpcustom() {
   if uc_installed; then
     ui_status "Service" "$(svc_badge zivpn)  ${CYAN}udp/$(uc_port)${NC}"
     ui_kv "Obfs"     "$UC_OBFS"
-    ui_kv "Password" "$(uc_passwords | sed 's/^$/zi/')"
+    ui_kv "Password" "$(uc_passwords | sed 's/^$/(kosong)/')"
   else
     ui_kv "Status" "Belum terpasang" "$RED"
   fi

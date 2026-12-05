@@ -11,72 +11,50 @@
 menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
 
 green='\033[0;92m'
-red='\033[0;91m'
-yellow='\033[0;93m'
 
-function install_acme() {
-    if [ ! -f ~/.acme.sh/acme.sh ]; then
-        echo -e "[ ${yellow}INFO${NC} ] acme.sh not found, installing..."
-        curl https://get.acme.sh | sh
-        export PATH=~/.acme.sh:$PATH
-    fi
-
-    random_prefix=$(tr -dc 'a-z' </dev/urandom | head -c5)
-    random_number=$(shuf -i 1000-9999 -n 1)
-    acme_email="${random_prefix}${random_number}@nadia.biz.id"
-
-    if [ ! -f ~/.acme.sh/account.conf ]; then
-        echo -e "[ ${green}INFO${NC} ] Registering new account with email: $acme_email"
-        ~/.acme.sh/acme.sh --register-account -m "$acme_email" --agree-tos > /dev/null 2>&1
-    else
-        echo -e "[ ${green}INFO${NC} ] ACME account already exists. Using existing."
-    fi
-}
-
+# Let's Encrypt validates HTTP-01 on port 80 only, and on this stack port 80
+# always reaches the WS engine (HAProxy's ACME rule does not take effect; see
+# README "Issuing a certificate"). So certbot runs standalone while HAProxy
+# is stopped for a few seconds. What changed: the current certificate is no
+# longer deleted first, HAProxy always comes back, and the new certificate is
+# installed only after it has been issued and checked (cert-deploy). The old
+# flow piped get.acme.sh into sh, and any failed issuance left an empty
+# haproxy.pem and every TLS/WS port down.
 cert() {
     clear
-    install_acme
+    ui_header "RENEW CERTIFICATE"
+    local domain; domain=$(cat "${AS_DOMAIN_FILE}" 2>/dev/null)
+    if ! valid_domain "$domain"; then
+        err "No valid domain is set; change it first (option 1)."
+        ui_back; menu; exit 0
+    fi
+    warn "Ports 80/443 stop for a few seconds; connected customers reconnect."
+    read -rp " Continue? (y/N): " c
+    [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; sleep 1; menu; exit 0; }
 
-    echo -e "[ ${green}INFO${NC} ] Start "
-    sleep 0.5
-    systemctl stop nginx haproxy
+    command -v certbot >/dev/null 2>&1 || apt-get install -y certbot >/dev/null 2>&1
+    /usr/local/sbin/cert-deploy --hooks >/dev/null 2>&1
 
-    domain=$(cat "${AS_DOMAIN_FILE}")
-    rm -f "${AS_ETC}/xray.crt" "${AS_ETC}/xray.key"
+    info "Requesting a certificate for ${domain}..."
+    local was_active=0 rc=0
+    systemctl is-active --quiet haproxy && was_active=1
+    (( was_active )) && systemctl stop haproxy
+    certbot certonly --standalone --preferred-challenges http -d "$domain" \
+        --agree-tos --email "admin@${domain}" --non-interactive \
+        --keep-until-expiring >>/var/log/ssh-only-certbot.log 2>&1 || rc=$?
+    (( was_active )) && systemctl start haproxy
 
-    sleep 1
-    echo -e "[ ${red}WARNING${NC} ] Stopping Nginx and HAProxy for SSL renewal... "
-    sleep 1
-
-    clear
-    echo -e "[ ${green}INFO${NC} ] Starting cert renewal... "
-    sleep 2
-    clear
-
-    ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
-    ~/.acme.sh/acme.sh --issue -d "$domain" --standalone -k ec-256
-    ~/.acme.sh/acme.sh --installcert -d "$domain" \
-        --fullchainpath "${AS_ETC}/xray.crt" \
-        --keypath "${AS_ETC}/xray.key" \
-        --ecc
-
-    cat "${AS_ETC}/xray.crt" "${AS_ETC}/xray.key" | tee /etc/haproxy/haproxy.pem > /dev/null
-    chmod 600 "${AS_ETC}/xray.key" /etc/haproxy/haproxy.pem 2>/dev/null
-
-    sleep 2
-    clear
-    echo -e "[ ${green}INFO${NC} ] Renew cert done... "
-    sleep 2
-    clear
-    echo -e "[ ${green}INFO${NC} ] Restarting services... "
-    sleep 2
-
-    systemctl restart nginx haproxy
-    sleep 0.5
-    clear
-    echo -e "[ ${green}INFO${NC} ] All finished... "
-    echo ""
-    read -n 1 -s -r -p "Press any key to back to menu"
+    if (( rc == 0 )); then
+        /usr/local/sbin/cert-deploy
+    else
+        err "certbot could not issue a certificate. The current one is still in use."
+        tail -n 6 /var/log/ssh-only-certbot.log 2>/dev/null | sed 's/^/    /'
+        info "Check that ${domain} points to this server and that port 80 is reachable."
+    fi
+    if (( was_active )) && ! systemctl is-active --quiet haproxy; then
+        err "HAProxy did not come back: systemctl status haproxy --no-pager -l"
+    fi
+    ui_back
     menu
 }
 
@@ -87,22 +65,43 @@ addhost() {
     echo -e " ${green}$(cat "${AS_DOMAIN_FILE}" 2>/dev/null || echo "Not set")${NC}"
     echo ""
     read -rp " New Domain/Host: " -e host
+    host="${host// /}"; host="${host,,}"
     echo ""
     if [ -z "$host" ]; then
         warn "No change made."
         ui_rule
         read -n 1 -s -r -p " Press any key to return..."
-        menu
-    else
-        cat "${AS_DOMAIN_FILE}" > "${AS_DOMAIN_FILE}.bak" 2>/dev/null
-        echo "$host" > "${AS_DOMAIN_FILE}"
-        old=$(cat "${AS_DOMAIN_FILE}.bak" 2>/dev/null)
-        [[ -n "$old" ]] && sed -i "s|server_name ${old};|server_name ${host};|" /etc/nginx/nadia.conf 2>/dev/null
-        rm -f "${AS_DOMAIN_FILE}.bak"
-        ui_rule
-        read -n 1 -s -r -p " Press any key to renew cert..."
-        cert
+        menu; exit 0
     fi
+    # Checked before it reaches sed, nginx and HAProxy: a URL or a stray
+    # character broke certificate issuance and could inject config.
+    if ! valid_domain "$host"; then
+        err "Not a domain name: ${host} (example: vpn.example.com)."
+        read -n 1 -s -r -p " Press any key to return..."
+        menu; exit 0
+    fi
+    echo "$host" > "${AS_DOMAIN_FILE}"
+
+    # Point nginx and HAProxy's SNI rule at the new name, keeping the old
+    # files if the result does not validate.
+    if [[ -f /etc/nginx/nadia.conf ]]; then
+        cp -f /etc/nginx/nadia.conf /etc/nginx/nadia.conf.bak-host
+        sed -i -E "s|^([[:space:]]*server_name)[[:space:]].*;|\1 ${host} www.${host};|" /etc/nginx/nadia.conf
+        if nginx -t >/dev/null 2>&1; then systemctl reload nginx 2>/dev/null
+        else mv -f /etc/nginx/nadia.conf.bak-host /etc/nginx/nadia.conf; warn "nginx rejected the change; kept the old server_name."; fi
+        rm -f /etc/nginx/nadia.conf.bak-host
+    fi
+    if [[ -f /etc/haproxy/haproxy.cfg ]]; then
+        cp -f /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.bak-host
+        sed -i -E "s|^([[:space:]]*acl sni_our_host[[:space:]]+req_ssl_sni -i).*|\1 ${host} www.${host}|" /etc/haproxy/haproxy.cfg
+        if haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1; then systemctl reload haproxy 2>/dev/null
+        else mv -f /etc/haproxy/haproxy.cfg.bak-host /etc/haproxy/haproxy.cfg; warn "HAProxy rejected the change; kept the old SNI rule."; fi
+        rm -f /etc/haproxy/haproxy.cfg.bak-host
+    fi
+    ok "Domain set to ${host}."
+    ui_rule
+    read -n 1 -s -r -p " Press any key to request a certificate..."
+    cert
 }
 
 menu1() {
@@ -115,7 +114,7 @@ menu1() {
     ui_foot
     read -rp " Select option : " ope
     # No input (stdin closed): leave instead of looping in place.
-    if [[ -z "${opt:-}" && ! -t 0 ]]; then clear ; menu ; exit 0; fi
+    if [[ -z "${ope:-}" && ! -t 0 ]]; then clear ; menu ; exit 0; fi
     case $ope in
         1) addhost ;;
         2) cert ;;

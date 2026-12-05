@@ -29,8 +29,9 @@ repo_latest_commit() {
 
 # Deploy management scripts/libraries from a source directory.
 # Mirrors the logic in install.sh so both stay in sync.
+# $2 is the commit being deployed; it is what /etc/ssh-only/.commit records.
 deploy_from_dir() {
-  local srcdir="$1"
+  local srcdir="$1" sha="${2:-}"
   [[ -d "$srcdir/scripts/lib" ]] || { err "Invalid source package (no scripts/lib)."; return 1; }
 
   mkdir -p /usr/local/sbin/lib
@@ -44,15 +45,16 @@ deploy_from_dir() {
   [[ -f "$srcdir/scripts/menu/menu.sh" ]] && install -m 0755 "$srcdir/scripts/menu/menu.sh" /usr/local/sbin/menu
   [[ -f "$srcdir/uninstall.sh" ]]        && install -m 0755 "$srcdir/uninstall.sh" /usr/local/sbin/uninstall
 
-  # Record the deployed revision for the "up to date" check.
-  local sha; sha=$(repo_latest_commit)
+  # Record the revision that was actually deployed, not whatever GitHub's
+  # tip is now: the two differ for a local checkout that is ahead, or when
+  # the branch moves during the download.
   [[ -n "$sha" ]] && echo "$sha" > /etc/ssh-only/.commit
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] updated from ${UREPO_OWNER}/${UREPO_NAME}" >> /etc/ssh-only/.update.log 2>/dev/null
   return 0
 }
 
 do_update() {
-  local srcdir="" tmpdir=""
+  local srcdir="" tmpdir="" sha=""
   clear
   ui_header "UPDATE FROM GITHUB"
   info "Fetching ${UREPO_OWNER}/${UREPO_NAME} (${UREPO_BRANCH})..."
@@ -69,38 +71,57 @@ do_update() {
 
   if [[ -n "$srcdir" ]]; then
     info "Using local git checkout: $srcdir"
-    if ! git -C "$srcdir" pull --ff-only >/dev/null 2>&1; then
-      warn "git pull failed (offline or local changes); downloading tarball instead."
+    # Uncommitted edits would be deployed under a commit id that does not
+    # contain them. They are the operator's own work, so stop rather than
+    # deploy them or silently replace them with GitHub's copy.
+    if [[ -n "$(git -C "$srcdir" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+      err "The checkout has uncommitted changes:"
+      git -C "$srcdir" status --short --untracked-files=no | sed 's/^/    /'
+      info "Commit or discard them in $srcdir, then update again."
+      ui_back; return 1
+    fi
+    if git -C "$srcdir" pull --ff-only >/dev/null 2>&1; then
+      sha=$(git -C "$srcdir" rev-parse HEAD 2>/dev/null)
+    else
+      warn "git pull failed (offline, or the checkout has diverged); downloading from GitHub instead."
+      warn "Commits that exist only in $srcdir are NOT deployed."
       srcdir=""
     fi
   fi
 
   if [[ -z "$srcdir" ]]; then
     tmpdir=$(mktemp -d)
+    # Download the exact commit that is recorded afterwards.
+    sha=$(repo_latest_commit)
+    local url="$UTARBALL"
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && url="https://github.com/${UREPO_OWNER}/${UREPO_NAME}/archive/${sha}.tar.gz"
     info "Downloading package from GitHub..."
-    if ! (wget -qO "$tmpdir/repo.tar.gz" "$UTARBALL" || curl -fsSL "$UTARBALL" -o "$tmpdir/repo.tar.gz"); then
+    if ! (wget -qO "$tmpdir/repo.tar.gz" "$url" || curl -fsSL "$url" -o "$tmpdir/repo.tar.gz"); then
       err "Download failed. Check internet connection."
       rm -rf "$tmpdir"
       ui_back; return 1
     fi
     tar -xzf "$tmpdir/repo.tar.gz" -C "$tmpdir" >/dev/null 2>&1
-    srcdir="$tmpdir/${UREPO_NAME}-${UREPO_BRANCH}"
-    [[ ! -d "$srcdir" ]] && srcdir=$(find "$tmpdir" -maxdepth 1 -type d ! -path "$tmpdir" | head -1)
+    srcdir=$(find "$tmpdir" -mindepth 1 -maxdepth 1 -type d | head -1)
   fi
 
-  if ! deploy_from_dir "$srcdir"; then
+  if ! deploy_from_dir "$srcdir" "$sha"; then
     [[ -n "$tmpdir" ]] && rm -rf "$tmpdir"
     ui_back; return 1
   fi
   [[ -n "$tmpdir" ]] && rm -rf "$tmpdir"
 
-  ok "Management scripts updated."
+  ok "Management scripts updated (${sha:0:12})."
   info "Restarting affected timers so changes take effect..."
   systemctl daemon-reload >/dev/null 2>&1
   for t in autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer; do
     systemctl is-active --quiet "$t" 2>/dev/null && systemctl restart "$t" >/dev/null 2>&1
   done
-  systemctl restart dropbear >/dev/null 2>&1
+  # Security pieces that older installs lack. Both are idempotent and do not
+  # disconnect anyone. Dropbear is no longer restarted here: that dropped
+  # every connected WS/SSL/SlowDNS customer for a script update.
+  [[ -x /usr/local/sbin/net-guard ]] && /usr/local/sbin/net-guard install >/dev/null 2>&1
+  [[ -x /usr/local/sbin/cert-deploy && -d /etc/letsencrypt ]] && /usr/local/sbin/cert-deploy --hooks >/dev/null 2>&1
   ok "Done."
   echo ""
   warn "Returning to the update menu to use the new version."
@@ -148,7 +169,7 @@ show_info() {
   echo -e " ${WHITE}Updates replace the management scripts in /usr/local/sbin${NC}"
   echo -e " ${WHITE}and their libraries in /usr/local/sbin/lib.${NC}"
   echo -e " ${YELLOW}They do NOT touch your accounts, database, certificates${NC}"
-  echo -e " ${YELLOW}or installed services.${NC}"
+  echo -e " ${YELLOW}or running services (nobody is disconnected).${NC}"
   ui_rule
   if [[ -f /etc/ssh-only/.update.log ]]; then
     echo -e " ${WHITE}Last updates:${NC}"

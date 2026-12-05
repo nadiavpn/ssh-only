@@ -158,8 +158,10 @@ hs_squid_status() {
   if grep -q "nadia_all" /etc/squid/squid.conf 2>/dev/null || \
      grep -rqs "nadia_all" /etc/squid/conf.d/ 2>/dev/null; then
     echo "terbuka (siapa pun bisa memakai 3128)"
-  else
+  elif grep -rqs "nadia_auth" /etc/squid/conf.d/ /etc/squid/squid.conf 2>/dev/null; then
     echo "butuh login"
+  else
+    echo "hanya ke server ini"
   fi
 }
 
@@ -168,9 +170,9 @@ hs_squid_restrict() {
   ui_header "BATASI SQUID PROXY (3128)"
   ui_kv "Sekarang" "$(hs_squid_status)"
   ui_rule
-  echo -e " ${WHITE}Squid sekarang terbuka tanpa login: siapa pun yang tahu IP:port${NC}"
-  echo -e " ${WHITE}bisa memakainya sebagai proxy. Mode login menutup itu, tapi${NC}"
-  echo -e " ${YELLOW}klien lamaharus dimasukkan user+password.${NC}"
+  echo -e " ${WHITE}Bawaan: Squid hanya meneruskan ke server ini sendiri (payload).${NC}"
+  echo -e " ${WHITE}Mode login menambah user+password di atas itu, dan${NC}"
+  echo -e " ${YELLOW}klien lama harus dimasukkan user+password.${NC}"
   ui_rule
   echo -e " ${WHITE}Isi user dan password yang mau dipakai klien, contoh: nadia rahasia123${NC}"
   read -rp " User password : " u p
@@ -178,7 +180,6 @@ hs_squid_restrict() {
     warn "Dibatalkan (keduanya harus diisi)."; sleep 1; return
   fi
 
-  cp -f /etc/squid/squid.conf /etc/squid/squid.conf.bak-hardening 2>/dev/null
   # htpasswd needs apache2-utils; fall back to openssl if it is missing.
   if command -v htpasswd >/dev/null 2>&1; then
     htpasswd -bc /etc/squid/passwd "$u" "$p" >/dev/null 2>&1
@@ -198,10 +199,24 @@ hs_squid_restrict() {
   if [[ -f /etc/squid/conf.d/nadia.conf ]]; then target=/etc/squid/conf.d/nadia.conf
   elif [[ -f /etc/squid/squid.conf ]]; then target=/etc/squid/squid.conf; fi
   if [[ -z "$target" ]]; then err "Konfigurasi squid tidak ditemukan."; ui_back; return; fi
+  # Back up the file that is about to be rewritten, so a rejected change can
+  # really be undone (this used to back up squid.conf even when the rules
+  # live in conf.d/nadia.conf).
+  local bak="${target}.bak-hardening"
+  cp -f "$target" "$bak" 2>/dev/null
 
   if [[ "$target" == "/etc/squid/squid.conf" ]]; then
-    sed -i '/nadia_all/d' "$target"
-  fi
+    # Old layout: drop our lines and append the login rules, never replace
+    # the whole packaged file.
+    sed -i '/nadia_all\|nadia_self/d' "$target"
+    cat >>"$target" <<'SQ'
+auth_param basic program /usr/lib/squid/basic_ncsa_auth /etc/squid/passwd
+auth_param basic realm Nadia VPN Proxy
+auth_param basic credentialsttl 2 hours
+acl nadia_auth proxy_auth REQUIRED
+http_access allow nadia_auth
+SQ
+  else
   cat >"$target" <<'SQ'
 # Nadia VPN SSH Only: Squid requires a login (set from the hardening menu).
 auth_param basic program /usr/lib/squid/basic_ncsa_auth /etc/squid/passwd
@@ -212,6 +227,7 @@ http_port 3128
 http_access allow nadia_auth
 http_access deny all
 SQ
+  fi
 
   if squid -k parse >/dev/null 2>&1; then
     systemctl enable squid >/dev/null 2>&1
@@ -221,16 +237,16 @@ SQ
       warn "Klien yang belum diisi user/password tidak bisa lagi memakai 3128."
     else
       err "Squid tidak aktif setelah perubahan; dikembalikan."
-      cp -f /etc/squid/squid.conf.bak-hardening /etc/squid/squid.conf 2>/dev/null
+      cp -f "$bak" "$target" 2>/dev/null
       systemctl restart squid >/dev/null 2>&1
     fi
   else
     err "Konfigurasi squid ditolak; dikembalikan."
     squid -k parse 2>&1 | tail -3 | sed 's/^/    /'
-    cp -f /etc/squid/squid.conf.bak-hardening /etc/squid/squid.conf 2>/dev/null
+    cp -f "$bak" "$target" 2>/dev/null
     systemctl restart squid >/dev/null 2>&1
   fi
-  rm -f /etc/squid/squid.conf.bak-hardening
+  rm -f "$bak"
   ui_back
 }
 

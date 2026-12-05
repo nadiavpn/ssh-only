@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# ========================================================
+# Project: Nadia VPN SSH Only
+# Description: Keep internal ports off the internet and route SlowDNS's
+#              second port, with one nftables table of our own
+# License: Apache License 2.0 (see LICENSE file)
+# Repository: https://github.com/nadiavpn/ssh-only
+# ========================================================
+# The ssh-ws engine opens its REST API (8081) and UDPGW (7300) on every
+# interface. The API needs no key and can list customers, create or delete
+# accounts and disconnect sessions; UDPGW is only meant for clients inside an
+# SSH tunnel (they reach it as 127.0.0.1:7300). This drops both from anything
+# but loopback. Customer-facing ports are not touched.
+#
+# Everything lives in the table "inet ssh_only_guard": nothing else in the
+# system firewall (fail2ban, the provider's rules) is read or changed.
+#
+#   net-guard            apply the rules (what the service runs at boot)
+#   net-guard status     show the rules in force
+#   net-guard check      print and validate the rules without applying them
+#   net-guard flush      remove the rules until the next apply
+#   net-guard install    write and enable net-guard.service, then apply
+#   net-guard uninstall  disable the service and remove the rules
+#
+# Optional /etc/ssh-only/net-guard.conf:
+#   API_ALLOW="203.0.113.7 198.51.100.0/24"   # may still reach 8081
+# ========================================================
+[[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
+command -v err >/dev/null 2>&1 || { err() { echo "[ERROR] $1"; }; ok() { echo "[OK] $1"; }; info() { echo "[INFO] $1"; }; warn() { echo "[WARN] $1"; }; }
+
+TABLE="ssh_only_guard"
+CONF="/etc/ssh-only/net-guard.conf"
+UNIT="/etc/systemd/system/net-guard.service"
+SELF="/usr/local/sbin/net-guard"
+LOCAL_TCP_PORTS="8081, 7300"
+
+[[ $EUID -eq 0 ]] || { err "Run as root."; exit 1; }
+
+have_nft() { command -v nft >/dev/null 2>&1; }
+
+# Print the API allow-list from the config, split by address family.
+# Anything that is not a plain address or CIDR is rejected, so nothing from
+# the config can be read as nft syntax.
+api_allow() {
+  local fam="$1" a API_ALLOW=""
+  [[ -f "$CONF" ]] && API_ALLOW=$(grep -E '^API_ALLOW=' "$CONF" | tail -1 | cut -d= -f2- | tr -d "\"'")
+  for a in $API_ALLOW; do
+    if [[ "$fam" == 4 && "$a" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]]; then echo "$a"
+    elif [[ "$fam" == 6 && "$a" =~ ^[0-9A-Fa-f:]+(/[0-9]{1,3})?$ && "$a" == *:* ]]; then echo "$a"
+    fi
+  done
+}
+
+# SlowDNS: dnstt-server binds a single -udp address, so it listens on PORT
+# (53, the NS delegation target) and PORT2 (5300) is redirected to it.
+slowdns_redirect() {
+  local f=/etc/slowdns/slowdns.conf p1 p2
+  [[ -f "$f" ]] || return 0
+  p1=$(sed -n 's/^PORT=\([0-9]\{1,5\}\)$/\1/p' "$f" | tail -1)
+  p2=$(sed -n 's/^PORT2=\([0-9]\{1,5\}\)$/\1/p' "$f" | tail -1)
+  [[ -n "$p1" && -n "$p2" && "$p1" != "$p2" ]] || return 0
+  echo "    udp dport ${p2} redirect to :${p1}"
+}
+
+ruleset() {
+  local v4 v6 redir
+  v4=$(api_allow 4 | paste -sd, -)
+  v6=$(api_allow 6 | paste -sd, -)
+  redir=$(slowdns_redirect)
+  # "table; delete table" first makes the reload one atomic transaction that
+  # works whether or not the table already exists.
+  echo "table inet ${TABLE}"
+  echo "delete table inet ${TABLE}"
+  echo "table inet ${TABLE} {"
+  echo "  chain input {"
+  echo "    type filter hook input priority filter - 10; policy accept;"
+  echo "    iifname \"lo\" accept"
+  [[ -n "$v4" ]] && echo "    tcp dport 8081 ip saddr { ${v4} } accept"
+  [[ -n "$v6" ]] && echo "    tcp dport 8081 ip6 saddr { ${v6} } accept"
+  echo "    tcp dport { ${LOCAL_TCP_PORTS} } drop"
+  echo "  }"
+  if [[ -n "$redir" ]]; then
+    echo "  chain prerouting {"
+    echo "    type nat hook prerouting priority dstnat; policy accept;"
+    echo "$redir"
+    echo "  }"
+  fi
+  echo "}"
+}
+
+apply() {
+  have_nft || { err "nft not found (apt-get install nftables)."; return 1; }
+  local tmp; tmp=$(mktemp)
+  ruleset >"$tmp"
+  if ! nft -c -f "$tmp" 2>/dev/null; then
+    err "Rules failed validation; nothing was changed:"
+    nft -c -f "$tmp" 2>&1 | head -5 | sed 's/^/    /'
+    rm -f "$tmp"; return 1
+  fi
+  nft -f "$tmp"; local rc=$?
+  rm -f "$tmp"
+  return $rc
+}
+
+flush() { have_nft && nft delete table inet "$TABLE" 2>/dev/null; return 0; }
+
+install_unit() {
+  cat >"$UNIT" <<EOF
+[Unit]
+Description=Nadia VPN SSH Only: keep the API (8081) and UDPGW (7300) local
+Wants=network-pre.target
+After=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=${SELF}
+ExecStop=${SELF} flush
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable net-guard.service >/dev/null 2>&1
+  systemctl restart net-guard.service
+}
+
+case "${1:-apply}" in
+  apply)     apply ;;
+  flush)     flush ;;
+  status)    have_nft && nft list table inet "$TABLE" 2>/dev/null || echo "net-guard: no rules loaded" ;;
+  check)     have_nft || { err "nft not found."; exit 1; }
+             tmp=$(mktemp); ruleset | tee "$tmp"; nft -c -f "$tmp"; rc=$?; rm -f "$tmp"; exit $rc ;;
+  install)   if install_unit && systemctl is-active --quiet net-guard.service; then
+               ok "net-guard active: 8081 and 7300 reachable from this server only."
+             else
+               err "net-guard did not start: journalctl -u net-guard -n 20"; exit 1
+             fi ;;
+  uninstall) systemctl disable --now net-guard.service >/dev/null 2>&1; flush
+             rm -f "$UNIT"; systemctl daemon-reload ;;
+  *) echo "usage: net-guard [apply|status|flush|install|uninstall]"; exit 2 ;;
+esac

@@ -17,7 +17,7 @@ SD_PUB="${SD_DIR}/server.pub"
 SD_CONF="${SD_DIR}/slowdns.conf"
 SD_UNIT="/etc/systemd/system/slowdns.service"
 SD_PORT="53"            # primary: public udp/53 (the NS delegation target)
-SD_PORT2="5300"         # secondary: also listen on udp/5300
+SD_PORT2="5300"         # secondary: udp/5300, redirected to PORT by net-guard
 SD_PORTS="${SD_PORT} ${SD_PORT2}"
 SD_FWD="127.0.0.1:109"  # forward to Dropbear
 # Static dnstt builds (net2share mirrors upstream bamsoftware dnstt)
@@ -121,7 +121,7 @@ StartLimitIntervalSec=0
 Type=simple
 User=root
 EnvironmentFile=/etc/slowdns/slowdns.conf
-ExecStart=/usr/local/bin/dnstt-server -udp :${PORT} -udp :${PORT2} -privkey-file /etc/slowdns/server.key ${NSDOMAIN} ${FORWARD}
+ExecStart=/usr/local/bin/dnstt-server -udp :${PORT} -privkey-file /etc/slowdns/server.key ${NSDOMAIN} ${FORWARD}
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576
@@ -132,9 +132,13 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
+  # dnstt-server keeps only the LAST -udp flag, so with "-udp :53 -udp :5300"
+  # it listened on 5300 alone and NS delegation (port 53) never reached it.
+  # It now binds PORT, and net-guard redirects PORT2 to it.
+  [[ -x /usr/local/sbin/net-guard ]] && /usr/local/sbin/net-guard >/dev/null 2>&1
 }
 
-# Firewall rules are not modified. What must happen is freeing udp/53:
+# Firewall rules are not modified (net-guard only adds the 5300 redirect). What must happen is freeing udp/53:
 # systemd-resolved listens on 127.0.0.53 only, which does not block a global
 # bind, but it is disabled here so nothing competes for port 53.
 sd_free_port53() {

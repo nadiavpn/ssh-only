@@ -381,7 +381,10 @@ PORT_BUDGET=$(ssh_port_budget)
 MAX_PORT_LINES=$(( PORT_BUDGET < 8 ? PORT_BUDGET : 8 ))   # <=8 lines: 16 sockets
 
 # Count the lines that are already there (from a previous install or by hand).
-existing_lines=$(grep -cE '^Port[[:space:]]' sshd_config 2>/dev/null || echo 0)
+# grep -c already prints 0 when nothing matches (exit 1); "|| echo 0" made it
+# "0<newline>0", the (( )) test below then errored and the cap never applied.
+existing_lines=$(grep -cE '^Port[[:space:]]' sshd_config 2>/dev/null)
+existing_lines=${existing_lines:-0}
 added_lines=0
 
 for p in $SSH_PORTS; do
@@ -450,11 +453,15 @@ grep -qE '^Port[[:space:]]+22$' sshd_config || echo 'Port 22' >>sshd_config
 
 # Arm the rescue guard (fires 2 minutes from now) BEFORE touching ssh, so it
 # can restore access even if this installer session is killed right after.
+# Its own unit name: "ssh-guard" is taken by the persistent service/timer
+# above, so systemd refused it and the rescue was never armed.
 if command -v systemd-run >/dev/null 2>&1; then
-  systemd-run --on-active=2min --unit=ssh-guard --collect /usr/local/sbin/ssh-guard >/dev/null 2>&1 || true
+  systemctl stop ssh-guard-postinstall.timer >/dev/null 2>&1
+  systemd-run --on-active=2min --unit=ssh-guard-postinstall --collect /usr/local/sbin/ssh-guard >/dev/null 2>&1 || true
 fi
 # Fallback that does not need systemd-run (e.g. inside containers).
-if ! systemctl list-timers ssh-guard.timer >/dev/null 2>&1; then
+# (list-timers exits 0 even for a timer that does not exist; is-active does not.)
+if ! systemctl is-active --quiet ssh-guard-postinstall.timer 2>/dev/null; then
   ( sleep 120; /usr/local/sbin/ssh-guard ) >/dev/null 2>&1 &
   disown 2>/dev/null || true
 fi
@@ -689,9 +696,10 @@ fi
 # --- Firewall: intentionally NOT touched ---
 # Earlier versions wrote an nftables input filter here (policy drop) and even
 # overwrote /etc/nftables.conf. That can lock you out of your own VPS, so this
-# installer now leaves the firewall exactly as the provider set it up.
-# SlowDNS binds udp/53 directly and needs no redirect rule.
-print_info "Firewall left untouched (no rules are added or removed)."
+# installer leaves the provider's firewall alone. The one exception is
+# net-guard (installed at the end): its own nftables table keeps the API
+# (8081) and UDPGW (7300) local and routes SlowDNS's udp/5300 to udp/53.
+print_info "Provider firewall left untouched (net-guard only adds its own table)."
 
 print_info "Applying network tuning for ${TIER} tier (${RAM_MB} MB RAM, ${CPU_CORES} CPU)..."
 # Use a dedicated drop-in: survives unrelated packages that rewrite /etc/sysctl.conf.
@@ -718,7 +726,11 @@ echo -e "${LIGHT}Step 2: Server Identification${NC}"
 echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 while true; do
   read -rp "Input Domain Name: " domain
-  if [[ -n "$domain" ]]; then break; else print_error "Domain cannot be empty."; fi
+  domain="${domain// /}"; domain="${domain,,}"
+  # A pasted URL ("https://vpn.example.com/") broke the certificate step and
+  # left 80/443 down; odd characters would also reach nginx and HAProxy.
+  if [[ "$domain" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]]; then break; fi
+  print_error "Enter a domain name only, e.g. vpn.example.com (no http://, no slash)."
 done
 echo -e "$domain" >/etc/ssh-only/domain
 print_success "Domain set to: $domain"
@@ -736,8 +748,8 @@ dropbear_install_logic() {
   print_info "Compiling Dropbear ${DROPBEAR_VERSION} for Debian 13..."
   apt-get install -y build-essential zlib1g-dev wget bzip2 >/dev/null 2>&1
   cd /usr/local/src || exit 1
-  if ! wget -q --no-check-certificate "https://matt.ucc.asn.au/dropbear/releases/dropbear-${DROPBEAR_VERSION}.tar.bz2" &&
-     ! wget -q --no-check-certificate "https://dropbear.nl/mirror/releases/dropbear-${DROPBEAR_VERSION}.tar.bz2"; then
+  if ! wget -q "https://matt.ucc.asn.au/dropbear/releases/dropbear-${DROPBEAR_VERSION}.tar.bz2" &&
+     ! wget -q "https://dropbear.nl/mirror/releases/dropbear-${DROPBEAR_VERSION}.tar.bz2"; then
     print_error "Could not download Dropbear ${DROPBEAR_VERSION}."
     print_warn "The running Dropbear was left untouched."
     return 1
@@ -1114,26 +1126,36 @@ certbot_standalone() {
     --non-interactive --keep-until-expiring >>/var/log/ssh-only-certbot.log 2>&1
 }
 
-# Was HAProxy running before? Only stop what is actually holding port 80.
-HAPROXY_WAS_ACTIVE=0
-systemctl is-active --quiet haproxy 2>/dev/null && HAPROXY_WAS_ACTIVE=1
-if (( HAPROXY_WAS_ACTIVE == 1 )); then
-  print_info "Freeing port 80 for the ACME challenge (HAProxy stops for a few seconds)..."
-  systemctl stop haproxy
-fi
-if certbot_standalone "" || certbot_standalone "-d www.${domain}"; then
+if openssl x509 -noout -checkend 2592000 -in "/etc/letsencrypt/live/${domain}/fullchain.pem" >/dev/null 2>&1; then
+  # A re-run must not stop HAProxy, dropping every customer, for a
+  # certificate that is still good.
+  print_success "Let's Encrypt certificate for ${domain} is valid for 30+ days; keeping it."
   LE_OK=1
-fi
-if (( HAPROXY_WAS_ACTIVE == 1 )); then
-  systemctl start haproxy
-  sleep 2
-  if ss -tlnH 2>/dev/null | grep -qE '[:.]443([[:space:]]|$)'; then
-    print_success "HAProxy back on 80/443."
-  else
-    print_error "HAProxy did not come back on 443."
-    print_warn "Check: systemctl status haproxy --no-pager -l"
+else
+  # Was HAProxy running before? Only stop what is actually holding port 80.
+  HAPROXY_WAS_ACTIVE=0
+  systemctl is-active --quiet haproxy 2>/dev/null && HAPROXY_WAS_ACTIVE=1
+  if (( HAPROXY_WAS_ACTIVE == 1 )); then
+    print_info "Freeing port 80 for the ACME challenge (HAProxy stops for a few seconds)..."
+    systemctl stop haproxy
+  fi
+  if certbot_standalone "" || certbot_standalone "-d www.${domain}"; then
+    LE_OK=1
+  fi
+  if (( HAPROXY_WAS_ACTIVE == 1 )); then
+    systemctl start haproxy
+    sleep 2
+    if ss -tlnH 2>/dev/null | grep -qE '[:.]443([[:space:]]|$)'; then
+      print_success "HAProxy back on 80/443."
+    else
+      print_error "HAProxy did not come back on 443."
+      print_warn "Check: systemctl status haproxy --no-pager -l"
+    fi
   fi
 fi
+# Renewals: copy each renewed certificate into HAProxy, and free port 80
+# for standalone renewals. Without these the HAProxy copy expired at day 90.
+/usr/local/sbin/cert-deploy --hooks >/dev/null 2>&1 || print_warn "Could not write the certbot renewal hooks."
 if [[ "$LE_OK" -eq 1 ]]; then
   print_success "Let's Encrypt certificate obtained."
 else
@@ -1168,7 +1190,11 @@ fi
 nginx_install_logic() {
   print_info "Configuring Nginx Enterprise Node..."
   apt-get install -y nginx >/dev/null 2>&1
-  [[ -f /etc/nginx/nginx.conf ]] && cp -f /etc/nginx/nginx.conf /etc/nginx/nginx.conf.orig 2>/dev/null
+  # Keep the packaged file only: copying ours over it on a re-install left
+  # uninstall (and the validation fallback below) nothing clean to restore.
+  if [[ -f /etc/nginx/nginx.conf ]] && ! grep -q "nadia.conf" /etc/nginx/nginx.conf; then
+    cp -f /etc/nginx/nginx.conf /etc/nginx/nginx.conf.orig 2>/dev/null
+  fi
 
   mkdir -p /var/www/html/nadia
   chmod 755 /var/www/html/nadia
@@ -1333,6 +1359,9 @@ EOF
   fi
   systemctl daemon-reload
   systemctl enable nginx --now >/dev/null 2>&1
+  # enable --now does nothing to a unit that is already running, so an
+  # "Overwrite" on a re-install was reported as done but never loaded.
+  systemctl reload-or-restart nginx >/dev/null 2>&1
   ensure_enabled nginx
   check_service nginx
   print_success "Nginx configuration complete."
@@ -1352,7 +1381,7 @@ haproxy_install_logic() {
   apt-get install -y haproxy >/dev/null 2>&1
 
   mkdir -p /etc/haproxy
-  cat /etc/ssh-only/xray.crt /etc/ssh-only/xray.key | tee /etc/haproxy/haproxy.pem >/dev/null
+  ( umask 077; cat /etc/ssh-only/xray.crt /etc/ssh-only/xray.key >/etc/haproxy/haproxy.pem )
   chmod 600 /etc/haproxy/haproxy.pem
   cp -f /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.bak-hap 2>/dev/null
 
@@ -1466,6 +1495,9 @@ EOF
   fi
   rm -f /etc/haproxy/haproxy.cfg.bak-hap
   systemctl enable haproxy --now >/dev/null 2>&1
+  # Same as nginx: load the new config on a running HAProxy (a reload keeps
+  # connected customers).
+  systemctl reload-or-restart haproxy >/dev/null 2>&1
   ensure_enabled haproxy
   check_service haproxy
 
@@ -1695,7 +1727,8 @@ swap_install_logic() {
 
     if ((RAM_MB <= 1280)); then SWAPPINESS=60; else SWAPPINESS=15; fi
     sysctl -w vm.swappiness=${SWAPPINESS} >/dev/null 2>&1
-    echo "vm.swappiness=${SWAPPINESS}" >>/etc/sysctl.d/99-ssh-only.conf
+    # Own drop-in: 99-ssh-only.conf is rewritten on every run and lost this.
+    echo "vm.swappiness=${SWAPPINESS}" >/etc/sysctl.d/99-ssh-only-swap.conf
 
     echo -e "\e[32m[OK]\e[0m ${SWAP_SIZE_GB}GB swap active (swappiness=${SWAPPINESS})."
   fi
@@ -1934,11 +1967,19 @@ slowdns_auto_install() {
     return 0
   fi
 
+  # Units written by older versions passed "-udp :53 -udp :5300"; dnstt-server
+  # keeps only the last -udp, so it never listened on 53. Bind PORT only;
+  # net-guard redirects PORT2 to it.
+  if grep -q -- '-udp :${PORT} -udp :${PORT2}' /etc/systemd/system/slowdns.service; then
+    sed -i 's/ -udp :${PORT2}//' /etc/systemd/system/slowdns.service
+    systemctl daemon-reload
+  fi
+
   systemctl enable slowdns >/dev/null 2>&1
   systemctl restart slowdns >/dev/null 2>&1
   sleep 1
   if systemctl is-active --quiet slowdns; then
-    print_success "SlowDNS running on udp/53 and udp/5300 (zone: ${zone})."
+    print_success "SlowDNS running on udp/53, with udp/5300 redirected to it (zone: ${zone})."
   else
     print_warn "SlowDNS did not start; check: journalctl -u slowdns -n 20"
     if ss -ulnH 2>/dev/null | grep -qE '[:.]53([[:space:]]|$)'; then
@@ -1975,16 +2016,20 @@ udpcustom_auto_install() {
   # System -> 12 -> 4 if a wider range is wanted.
   local port="36712"
   if [[ ! -f /etc/zivpn/config.json ]]; then
+    # Random password: "zi", the ziVPN app's public default, let anyone use
+    # the server. Change it in System -> 12.
+    local zpass; zpass=$(tr -dc 'a-z0-9' </dev/urandom | head -c 10)
     cat >/etc/zivpn/config.json <<EOF
 {
   "listen": ":${port}",
   "cert": "/etc/zivpn/zivpn.crt",
   "key": "/etc/zivpn/zivpn.key",
   "obfs": "zivpn",
-  "auth": { "mode": "passwords", "config": ["zi"] }
+  "auth": { "mode": "passwords", "config": ["${zpass}"] }
 }
 EOF
-    chmod 644 /etc/zivpn/config.json
+    chmod 600 /etc/zivpn/config.json
+    print_info "UDP Custom password: ${zpass} (System -> 12 to change it)."
   else
     port=$(sed -n 's/.*"listen"[[:space:]]*:[[:space:]]*":\([^"]*\)".*/\1/p' /etc/zivpn/config.json | head -1)
     [[ -z "$port" ]] && port="(dari config)"
@@ -2027,20 +2072,38 @@ slowdns_auto_install
 udpcustom_auto_install
 
 # --- Squid Proxy (3128) ---
+# Every address of this server: the only destinations Squid relays to.
+squid_self_ips() {
+  { hostname -I 2>/dev/null; cat /root/.ip 2>/dev/null; } | tr ' ' '\n' \
+    | grep -E '^[0-9A-Fa-f.:]+$' | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+
+# Customers use 3128 to reach the SSH services on THIS server (payloads).
+# The old "acl nadia_all src all" made it an open proxy: anyone could relay
+# web traffic through the server's IP and get it blacklisted.
+squid_write_rules() {
+  local ips; ips=$(squid_self_ips); [[ -z "$ips" ]] && ips="127.0.0.1"
+  cat >/etc/squid/conf.d/nadia.conf <<SQ
+# Nadia VPN SSH Only: relay only to this server (SSH payloads), never to
+# the rest of the internet. Login mode: menu -> System -> Security Hardening.
+http_port 3128
+acl nadia_self dst ${ips}
+http_access allow nadia_self
+http_access deny all
+SQ
+}
+
 squid_install_logic() {
   print_info "Installing Squid proxy (3128)..."
   apt-get install -y squid >/dev/null 2>&1
   [[ -f /etc/squid/squid.conf ]] && cp -f /etc/squid/squid.conf /etc/squid/squid.conf.bak-nadia 2>/dev/null
 
-  # Listen on 3128 and allow it, keeping the rest of the default file intact.
-  cat >/etc/squid/conf.d/nadia.conf 2>/dev/null <<'SQ'
-http_port 3128
-acl nadia_all src all
-http_access allow nadia_all
-SQ
-  if [[ ! -d /etc/squid/conf.d ]]; then
+  # Listen on 3128, keeping the rest of the default file intact.
+  if [[ -d /etc/squid/conf.d ]]; then
+    squid_write_rules
+  else
     # older layouts: prepend our lines to the main file
-    sed -i '1i http_port 3128\nacl nadia_all src all\nhttp_access allow nadia_all' /etc/squid/squid.conf 2>/dev/null
+    sed -i "1i http_port 3128\nacl nadia_self dst $(squid_self_ips)\nhttp_access allow nadia_self" /etc/squid/squid.conf 2>/dev/null
   fi
 
   if squid -k parse >/dev/null 2>&1; then
@@ -2057,9 +2120,32 @@ SQ
 }
 
 if systemctl is-active squid &>/dev/null; then
-  print_success "Squid proxy already running."
+  # Close an open proxy left by an older install; login mode is kept.
+  if grep -qs "nadia_all" /etc/squid/conf.d/nadia.conf; then
+    cp -f /etc/squid/conf.d/nadia.conf /etc/squid/nadia.conf.bak-open
+    squid_write_rules
+    if squid -k parse >/dev/null 2>&1 && squid -k reconfigure >/dev/null 2>&1; then
+      print_success "Squid: open proxy closed (3128 now relays to this server only)."
+      rm -f /etc/squid/nadia.conf.bak-open
+    else
+      mv -f /etc/squid/nadia.conf.bak-open /etc/squid/conf.d/nadia.conf
+      print_warn "Squid: could not apply the restricted config; left as it was."
+    fi
+  else
+    print_success "Squid proxy already running."
+  fi
 else
   squid_install_logic
+fi
+
+# --- net-guard: keep the API (8081) and UDPGW (7300) local ---
+# The ssh-ws engine binds both on every interface. The API needs no key and
+# can create/delete accounts and disconnect customers.
+command -v nft >/dev/null 2>&1 || apt-get install -y nftables >/dev/null 2>&1
+if /usr/local/sbin/net-guard install >/dev/null 2>&1; then
+  print_success "net-guard: 8081 (API) and 7300 (UDPGW) reachable from this server only."
+else
+  print_warn "net-guard could not load its rules: journalctl -u net-guard -n 20"
 fi
 
 clear_screen
