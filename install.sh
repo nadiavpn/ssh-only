@@ -539,21 +539,6 @@ EOF
 <font color="#00FF88"><b>━━━━━━━━━━━━━━━━━━━━━</b></font><br>
 <small><font color="#888888"><i>Terima kasih telah berlangganan</i></font></small>
 </p>
-ISSUE_EOF'
-
-<p style="text-align:left"><b><font color="green">MANTAP BERHASIL CONECT VPN NYA
-
-
-<p style="text-align:left"><b><font color="green">kalau lelet beli premium biar lancar dan stabil ya joint grup TELEGRAM
-👇
-https://t.me/channel_Nadia_Store
-
-<p style="text-align:left"><b><font color="green">telegram channel
-https://t.me/channel_Nadia_Store
-
-<p style="text-align:left"><b><font color="green"> ingat beli vpn nya di
-👇
-https://www.nadiavpn.web.id/login
 ISSUE_EOF
   echo "clear ; menu" > ~/.profile
   systemctl daemon-reload
@@ -611,6 +596,8 @@ sshws_install_logic() {
     rm -rf "$tmp"
     return 1
   fi
+  # Keep the previous binary so a bad upgrade can be undone automatically.
+  [[ -x /usr/local/bin/ssh-ws ]] && cp -f /usr/local/bin/ssh-ws /usr/local/bin/ssh-ws.prev 2>/dev/null
   install -m 0755 "$bin" /usr/local/bin/ssh-ws
   rm -rf "$tmp"
 
@@ -624,7 +611,7 @@ Wants=network-online.target
 Type=simple
 User=root
 ExecStart=/usr/local/bin/ssh-ws -b 0.0.0.0 -p 8888 -t 127.0.0.1:109 \
-  -l /var/log/ssh-ws.log --auth-log /var/log/auth.log --api-port 8081
+  -logs /var/log/ssh-ws.log --auth-log /var/log/auth.log --api-port 8081
 Restart=always
 RestartSec=5
 LimitNOFILE=1000000
@@ -635,8 +622,21 @@ EOF
 
   systemctl daemon-reload
   systemctl enable ssh-ws --now >/dev/null 2>&1
-  check_service ssh-ws
-  print_success "SSH-WebSocket proxy running on port 8888 (-> SSH 109)."
+  sleep 2
+
+  # Self-heal: if the new binary does not run, restore the previous one.
+  if ! systemctl is-active --quiet ssh-ws 2>/dev/null && [[ -x /usr/local/bin/ssh-ws.prev ]]; then
+    print_warn "ssh-ws did not start; restoring the previous binary..."
+    cp -f /usr/local/bin/ssh-ws.prev /usr/local/bin/ssh-ws
+    systemctl restart ssh-ws >/dev/null 2>&1
+  fi
+  if systemctl is-active --quiet ssh-ws 2>/dev/null; then
+    print_success "SSH-WebSocket proxy running on port 8888 (-> SSH 109)."
+  else
+    print_error "ssh-ws failed to start. Last log lines:"
+    journalctl -u ssh-ws -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
+    print_warn "If a library is missing: apt-get install -y libidn2-0"
+  fi
 }
 
 if systemctl is-active ssh-ws &>/dev/null; then
