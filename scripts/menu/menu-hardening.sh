@@ -10,16 +10,6 @@
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 
-# Build a fail2ban config from the SSH ports that are really configured, so
-# the jail watches the same ports sshd listens on instead of a fixed list.
-hs_ssh_ports() {
-  local p ports=""
-  while read -r p; do [[ -n "$p" ]] && ports="${ports}${p},"; done < <(
-    grep -E '^Port[[:space:]]' /etc/ssh/sshd_config 2>/dev/null | awk '{print $2}' | sort -n -u
-  )
-  echo "${ports%,}"
-}
-
 hs_fail2ban_status() {
   if ! command -v fail2ban-client >/dev/null 2>&1; then echo "belum terpasang"; return; fi
   local st; st=$(systemctl is-active fail2ban 2>/dev/null || echo inactive)
@@ -27,16 +17,25 @@ hs_fail2ban_status() {
   echo "${st}${banned:+, banned sekarang: $banned}"
 }
 
+# Tuned for a VPN box, not for a single-admin server: clients mistype
+# passwords and share addresses, so a ban should be slower and shorter.
+F2B_MAXRETRY=8
+F2B_BANTIME=30m
+
 hs_fail2ban_install() {
   clear
   ui_header "PASANG FAIL2BAN"
   echo -e " ${WHITE}Mengunci IP yang gagal login berulang ke SSH.${NC}"
   echo -e " ${YELLOW}Ini TIDAK memblokir IP Anda sekarang, dan tidak mengubah sshd_config.${NC}"
-  local ports; ports=$(hs_ssh_ports)
-  [[ -z "$ports" ]] && ports="22"
+  # ONLY the admin port is banned. Banning the VPN ports as well means a
+  # customer who mistypes their password a few times on a phone is locked out
+  # of the service for an hour - that already happened on a live host, and it
+  # looks exactly like "the VPN stopped working". Clients also share addresses
+  # behind CGNAT, so one bad actor would take everyone on that address down.
+  local ports="22"
   ui_rule
-  ui_kv "Port dipantau" "$ports"
-  ui_kv "Batas"         "5 percobaan / 10 menit -> blokir 1 jam"
+  ui_kv "Port diblokir" "$ports (hanya admin; port VPN tidak)"
+  ui_kv "Batas"         "8 percobaan / 10 menit -> blokir 30 menit"
   ui_rule
   read -rp " Lanjut pasang? (y/N): " ok
   [[ "$ok" =~ ^[Yy]$ ]] || { warn "Dibatalkan."; sleep 1; return; }
@@ -54,13 +53,16 @@ hs_fail2ban_install() {
 [DEFAULT]
 backend = systemd
 findtime = 10m
-maxretry = 5
-bantime = 1h
+maxretry = ${F2B_MAXRETRY}
+bantime = ${F2B_BANTIME}
 ignoreip = 127.0.0.1/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
 
 [sshd]
 enabled = true
 mode = aggressive
+# Hanya port admin. Port VPN (222/444/555/777/999/2269/3303) sengaja TIDAK
+# diblokir: pelanggan yang salah password beberapa kali di HP tidak boleh
+# kehilangan layanan, dan banyak pelanggan berbagi IP (CGNAT).
 port = ${ports}
 logpath = %(sshd_log)s
 EOF
