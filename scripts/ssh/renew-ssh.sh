@@ -28,8 +28,7 @@ if ! valid_username "$user"; then err "Invalid username."; read -n1 -s -r -p "Pr
 if ! valid_days "$days"; then err "Days must be 1-3650."; read -n1 -s -r -p "Press any key..."; menu; exit 1; fi
 if ! db_account_exists "ssh" "$user"; then err "User not found."; read -n1 -s -r -p "Press any key..."; menu; exit 1; fi
 
-new_epoch=$(acc_ssh_renew "$user" "$days")
-if [[ -n "$new_epoch" ]]; then
+if new_epoch=$(acc_ssh_renew "$user" "$days") && [[ "$new_epoch" =~ ^[0-9]+$ ]]; then
   new_disp=$(date -d "@${new_epoch}" +"%d-%m-%Y %H:%M:%S")
   tg_send "<b>[ SSH RENEWED ]</b>%0AUsername: <code>${user}</code>%0ANew expiry: <code>${new_disp}</code>"
   ok "Renewed '$user' by ${days} days. New expiry: ${new_disp}"

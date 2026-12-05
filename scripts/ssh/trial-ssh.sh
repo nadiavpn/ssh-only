@@ -21,13 +21,15 @@ user="trial$(gen_pass 6)"
 pass=$(gen_pass 10)
 secs=$(duration_to_seconds "$duration")
 exp_epoch=$(( $(date +%s) + secs ))
-exp_system=$(date -d "@${exp_epoch}" +%Y-%m-%d)
+exp_system=$(acc_shadow_date "$exp_epoch")
 
 if db_account_exists "ssh" "$user" || id "$user" &>/dev/null; then err "Username collision, retry."; exit 1; fi
 nologin=$(ensure_nologin_shell); [[ -z "$nologin" ]] && nologin=/usr/sbin/nologin
 useradd -e "$exp_system" -M -N -s "$nologin" "$user" || { err "useradd failed"; exit 1; }
 echo "${user}:${pass}" | chpasswd || { userdel --force "$user" >/dev/null 2>&1; err "chpasswd failed"; exit 1; }
-db_insert_account "ssh" "$user" "$pass" 0 "$limit_ip" "$exp_epoch"
+if ! db_insert_account "ssh" "$user" "$pass" 0 "$limit_ip" "$exp_epoch"; then
+  userdel --force "$user" >/dev/null 2>&1; err "database insert failed; trial not created"; exit 1
+fi
 db_audit "create" "ssh" "$user" "trial ${duration}"
 
 exp_disp=$(date -d "@${exp_epoch}" +"%Y-%m-%d %H:%M:%S")

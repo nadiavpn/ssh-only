@@ -13,11 +13,37 @@ LIBD="$(dirname "${BASH_SOURCE[0]}")"
 . "$LIBD/db.sh"
 
 # ---- SSH ACCOUNTS ----
+# Date to give useradd/chage -E for an expiry time. PAM treats an account as
+# expired from 00:00 UTC on that date (07:00 WIB), so passing the real date
+# cut customers off up to a day early and made a 60m/2h trial dead on arrival
+# over OpenSSH and OpenVPN. Use the following day; xp-ssh removes the account
+# at the exact time.
+acc_shadow_date() { date -d "@$(( $1 + 86400 ))" +%Y-%m-%d; }
+
+# Disconnect one customer without restarting Dropbear for everyone.
+# OpenSSH sessions run under the customer's uid, so pkill -u reaches them.
+# Dropbear 2019.78 keeps tunnel-only sessions as root: find those by the PID
+# that logged "Password auth succeeded for '<user>'", and only kill it while
+# it is still a child of the running Dropbear listener, so a reused PID is
+# never hit.
+acc_ssh_kick() {
+  local user="$1" main pid
+  pkill -KILL -u "$user" 2>/dev/null
+  main=$(systemctl show -p MainPID --value dropbear 2>/dev/null)
+  [[ "$main" =~ ^[1-9][0-9]*$ ]] || return 0
+  while read -r pid; do
+    [[ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" == "$main" ]] || continue
+    kill -KILL "$pid" 2>/dev/null
+  done < <(grep -hsF "Password auth succeeded for '${user}'" /var/log/auth.log /var/log/auth.log.1 \
+           | sed -nE 's/.*dropbear\[([0-9]+)\]:.*/\1/p' | sort -u)
+  return 0
+}
+
 acc_ssh_create() {
   local user="$1" pass="$2" limit_ip="$3" days="$4"
   local exp_epoch exp_system
   exp_epoch=$(( $(date +%s) + days * 86400 ))
-  exp_system=$(date -d "@${exp_epoch}" +%Y-%m-%d)
+  exp_system=$(acc_shadow_date "$exp_epoch")
 
   if db_account_exists "ssh" "$user" || id "$user" &>/dev/null; then
     err "username '$user' already exists"; return 9
@@ -26,7 +52,14 @@ acc_ssh_create() {
   nologin=$(ensure_nologin_shell); [[ -z "$nologin" ]] && nologin=/usr/sbin/nologin
   useradd -e "$exp_system" -M -N -s "$nologin" "$user" || { err "useradd failed"; return 1; }
   echo "${user}:${pass}" | chpasswd || { userdel --force "$user" >/dev/null 2>&1; err "chpasswd failed"; return 1; }
-  db_insert_account "ssh" "$user" "$pass" 0 "$limit_ip" "$exp_epoch"
+  # A row left behind by a deleted account with the same name makes the
+  # INSERT fail on UNIQUE(protocol, username). Unchecked, that left a Unix
+  # user the database did not know about, so it never expired.
+  db_purge_deleted "ssh" "$user"
+  if ! db_insert_account "ssh" "$user" "$pass" 0 "$limit_ip" "$exp_epoch"; then
+    userdel --force "$user" >/dev/null 2>&1
+    err "database insert failed; account not created"; return 1
+  fi
   db_audit "create" "ssh" "$user" "ip=${limit_ip} days=${days}"
   return 0
 }
@@ -34,23 +67,38 @@ acc_ssh_create() {
 acc_ssh_delete() {
   local user="$1"
   db_account_exists "ssh" "$user" || { err "account not found"; return 4; }
+  # Kick only this customer; restarting Dropbear dropped every customer.
+  acc_ssh_kick "$user"
   id "$user" &>/dev/null && userdel --force "$user" >/dev/null 2>&1
   db_set_status "ssh" "$user" "deleted"
   db_audit "delete" "ssh" "$user" ""
-  systemctl restart dropbear >/dev/null 2>&1
   return 0
 }
 
+# Prints the new expiry (epoch) on success. Errors go to stderr so a caller
+# that captures the output never mistakes a message for a date.
 acc_ssh_renew() {
   local user="$1" days="$2"
-  local cur now base new
+  local cur now base new exp_system
   cur=$(db_get_field "ssh" "$user" "expired_at")
-  [[ -z "$cur" ]] && { err "account not found"; return 4; }
+  [[ -z "$cur" ]] && { err "account not found" >&2; return 4; }
   now=$(date +%s)
   base=$cur; (( cur < now )) && base=$now
   new=$(( base + days * 86400 ))
-  db_set_expired "ssh" "$user" "$new"
-  id "$user" &>/dev/null && chage -E "$(date -d "@${new}" +%Y-%m-%d)" "$user" 2>/dev/null
+  exp_system=$(acc_shadow_date "$new")
+  if id "$user" &>/dev/null; then
+    chage -E "$exp_system" "$user" 2>/dev/null
+  else
+    # xp-ssh removed the Unix user when the account expired. Put it back
+    # with the stored password, or the customer is told "renewed" and still
+    # cannot log in.
+    local pass nologin
+    pass=$(db_get_field "ssh" "$user" "secret")
+    nologin=$(ensure_nologin_shell); [[ -z "$nologin" ]] && nologin=/usr/sbin/nologin
+    useradd -e "$exp_system" -M -N -s "$nologin" "$user" >&2 || { err "useradd failed" >&2; return 1; }
+    echo "${user}:${pass}" | chpasswd >&2 || { userdel --force "$user" >/dev/null 2>&1; err "chpasswd failed" >&2; return 1; }
+  fi
+  db_set_expired "ssh" "$user" "$new" || { err "database update failed" >&2; return 1; }
   db_audit "renew" "ssh" "$user" "+${days}d"
   echo "$new"
   return 0
@@ -72,7 +120,7 @@ ssh_print_cli() {
   ui_kv "Limit IP"  "$ip_disp"
   ui_kv "Expired"   "$exp_disp"
   ui_rule
-  ui_kv "OpenSSH"   "22, 3303, 222, 2269, 777, 444, 555, 999, 1000"
+  ui_kv "OpenSSH"   "22, 3303, 222, 2269, 777, 444, 555, 999"
   ui_kv "Dropbear"  "90, 109, 143"
   ui_kv "WS HTTP"   "80, 8080, 2082, 8880, 8888"
   ui_kv "WS TLS"    "443, 8443, 2083"
@@ -115,7 +163,7 @@ ssh_tg_text() {
 <b>Limit IP  :</b> <code>${ip_disp}</code>
 <b>Expired   :</b> <code>${exp_disp}</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
-<b>Port OpenSSH :</b> <code>22, 3303, 222, 2269, 777, 444, 555, 999, 1000</code>
+<b>Port OpenSSH :</b> <code>22, 3303, 222, 2269, 777, 444, 555, 999</code>
 <b>Port Dropbear :</b> <code>90, 109, 143</code>
 <b>Port WS HTTP :</b> <code>80, 8888</code>
 <b>Port WS TLS  :</b> <code>443</code>

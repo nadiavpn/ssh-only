@@ -40,7 +40,7 @@ cnt=$(db_query "SELECT COUNT(*) FROM accounts WHERE protocol='ssh' AND username=
 
 pass=$(db_query "SELECT secret FROM accounts WHERE protocol='ssh' AND username='$(sql_escape "$user")' ORDER BY updated_at DESC LIMIT 1;")
 new_epoch=$(( $(date +%s) + days * 86400 ))
-exp_system=$(date -d "@${new_epoch}" +%Y-%m-%d)
+exp_system=$(acc_shadow_date "$new_epoch")
 
 if id "$user" &>/dev/null; then
   chage -E "$exp_system" "$user" 2>/dev/null
@@ -52,7 +52,6 @@ fi
 
 db_set_expired "ssh" "$user" "$new_epoch"
 db_audit "recover" "ssh" "$user" "+${days}d"
-systemctl restart dropbear >/dev/null 2>&1
 ok "Recovered '$user' (expires in ${days} days)."
 line
 read -n 1 -s -r -p "Press any key to menu..."

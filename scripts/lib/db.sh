@@ -109,6 +109,12 @@ db_insert_account() {
                    $4, $5, $6, 'active');"
 }
 
+# Drop the row of a deleted account so the name can be used again.
+db_purge_deleted() {
+  db_exec "DELETE FROM accounts WHERE protocol='$(sql_escape "$1")'
+             AND username='$(sql_escape "$2")' AND status='deleted';"
+}
+
 db_get_field() {
   local proto="$1" user="$2" field="$3"
   db_query "SELECT ${field} FROM accounts
