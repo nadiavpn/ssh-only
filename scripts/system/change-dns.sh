@@ -24,10 +24,10 @@ mdns() {
  [3]  Reset DNS to Default (8.8.8.8)
  [4]  Back"
     echo ""
-    read -p "Select [1-4] : " dns
+    read -rp "Select [1-4] : " dns
     case $dns in
     1)
-        read -p "Insert DNS : " dns1
+        read -rp "Insert DNS : " dns1
         [[ -z "$dns1" ]] && { echo "DNS required!"; sleep 1; mdns; return; }
         chattr -i /etc/resolv.conf 2>/dev/null
         echo "nameserver $dns1" > /etc/resolv.conf
@@ -36,7 +36,7 @@ mdns() {
         sleep 1; mdns
         ;;
     2)
-        read -p "Insert DNS : " dns2
+        read -rp "Insert DNS : " dns2
         [[ -z "$dns2" ]] && { echo "DNS required!"; sleep 1; mdns; return; }
         chattr -i /etc/resolv.conf 2>/dev/null
         echo "nameserver $dns2" > /etc/resolv.conf
@@ -49,7 +49,7 @@ mdns() {
         sleep 1; mdns
         ;;
     3)
-        read -p "Reset to default DNS? [Y/N]: " -e ans
+        read -rp "Reset to default DNS? [Y/N]: " -e ans
         if [[ "$ans" =~ ^[Yy]$ ]]; then
             chattr -i /etc/resolv.conf 2>/dev/null
             rm -f /root/.dns

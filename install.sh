@@ -80,7 +80,6 @@ detect_resources() {
     NET_BUF=134217728
   fi
 
-  NGX_WORKERS=$CPU_CORES
   NGX_RLIMIT=$((NGX_CONN + 1024))
   FILE_MAX=$(((NGX_CONN * CPU_CORES) + 100000))
   ((FILE_MAX < 262144)) && FILE_MAX=262144
@@ -176,13 +175,13 @@ OUTIFACE=$(ip -4 route ls 2>/dev/null | grep default | grep -Po '(?<=dev )(\S+)'
 print_success "DNS configured (locked against NetworkManager override here)."
 
 print_info "Configuring SSH Access..."
-cd /etc/ssh
+cd /etc/ssh || exit 1
 sed -i 's/#Port 22/Port 22/g' sshd_config
 sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/g' sshd_config
 sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/g' sshd_config
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' sshd_config
 grep -q "Port 3303" sshd_config || echo -e "Port 3303" >>sshd_config
-cd
+cd /root || exit 1
 systemctl daemon-reload
 systemctl restart sshd
 print_success "SSH Hardening complete (Port 22, 3303)."
@@ -273,7 +272,7 @@ menu_install_logic() {
 if [[ -f "/usr/local/sbin/menu" ]]; then
   print_warn "Menu scripts already exist."
   echo -e "1) Skip\n2) Update Menu"
-  read -p "Select [1-2]: " menu_choice
+  read -rp "Select [1-2]: " menu_choice
   [[ "$menu_choice" == "2" ]] && menu_install_logic
 else
   menu_install_logic
@@ -333,7 +332,7 @@ print_header
 echo -e "${LIGHT}Step 2: Server Identification${NC}"
 echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 while true; do
-  read -p "Input Domain Name: " domain
+  read -rp "Input Domain Name: " domain
   if [[ -n "$domain" ]]; then break; else print_error "Domain cannot be empty."; fi
 done
 echo -e "$domain" >/etc/ssh-only/domain
@@ -345,13 +344,13 @@ dropbear_install_logic() {
   print_info "Compiling Dropbear 2019.78 for Rocky Linux 9..."
   dnf groupinstall "Development Tools" -y >/dev/null 2>&1
   dnf install zlib-devel wget bzip2 -y >/dev/null 2>&1
-  cd /usr/local/src
+  cd /usr/local/src || exit 1
   wget -q --no-check-certificate https://matt.ucc.asn.au/dropbear/releases/dropbear-2019.78.tar.bz2 ||
     wget -q --no-check-certificate https://dropbear.nl/mirror/releases/dropbear-2019.78.tar.bz2
   tar xjf dropbear-2019.78.tar.bz2 >/dev/null 2>&1
-  cd dropbear-2019.78
+  cd dropbear-2019.78 || exit 1
   ./configure --prefix=/usr --sysconfdir=/etc/dropbear >/dev/null 2>&1
-  make -j$(nproc) >/dev/null 2>&1
+  make -j"$(nproc)" >/dev/null 2>&1
   make install >/dev/null 2>&1
   cd ..
   rm -fr dropbear*
@@ -372,21 +371,22 @@ EOF
 
   mkdir -p /etc/dropbear
   [ -f /etc/dropbear/dropbear_rsa_host_key ] || dropbearkey -t rsa -f /etc/dropbear/dropbear_rsa_host_key >/dev/null 2>&1
-  echo -e "
-<p style="text-align:left"><b><font color="green">🇲🇨MANTAP BERHASIL CONECT VPN NYA🇲🇨
+  cat >/etc/issue.net <<'ISSUE_EOF'
+
+<p style="text-align:left"><b><font color="green">MANTAP BERHASIL CONECT VPN NYA
 
 
-<p style="text-align:left"><b><font color="green">kalau lelet beli premium biar lancar dan stabil ya joint grup TELEGRAM 
+<p style="text-align:left"><b><font color="green">kalau lelet beli premium biar lancar dan stabil ya joint grup TELEGRAM
 👇
 https://t.me/channel_Nadia_Store
 
 <p style="text-align:left"><b><font color="green">telegram channel
- https://t.me/channel_Nadia_Store
+https://t.me/channel_Nadia_Store
 
 <p style="text-align:left"><b><font color="green"> ingat beli vpn nya di
 👇
- https://www.nadiavpn.web.id/login
-" >/etc/issue.net
+https://www.nadiavpn.web.id/login
+ISSUE_EOF
   echo "clear ; menu" > ~/.profile
   systemctl daemon-reload
   systemctl enable dropbear --now >/dev/null 2>&1
@@ -403,7 +403,7 @@ if systemctl is-active dropbear &>/dev/null; then
 else
   dropbear_install_logic
 fi
-cd /root
+cd /root || exit 1
 rm -fr dropbear*
 
 # Install SSH-over-WebSocket proxy: GO-TUNNEL PRO
@@ -489,11 +489,11 @@ fi
 print_info "Obtaining SSL Certificates (Let's Encrypt)..."
 dnf install socat lsof certbot -y >/dev/null 2>&1
 systemctl stop httpd nginx >/dev/null 2>&1
-certbot certonly --standalone --preferred-challenges http --agree-tos --email admin@${domain} -d $domain --non-interactive --keep-until-expiring || true
+certbot certonly --standalone --preferred-challenges http --agree-tos --email "admin@${domain}" -d "$domain" --non-interactive --keep-until-expiring || true
 
 if [[ -f /etc/letsencrypt/live/$domain/fullchain.pem && -f /etc/letsencrypt/live/$domain/privkey.pem ]]; then
-  cp /etc/letsencrypt/live/$domain/fullchain.pem /etc/ssh-only/xray.crt
-  cp /etc/letsencrypt/live/$domain/privkey.pem /etc/ssh-only/xray.key
+  cp "/etc/letsencrypt/live/$domain/fullchain.pem" /etc/ssh-only/xray.crt
+  cp "/etc/letsencrypt/live/$domain/privkey.pem" /etc/ssh-only/xray.key
   chmod 644 /etc/ssh-only/xray.crt
   chmod 600 /etc/ssh-only/xray.key
   print_success "Let's Encrypt certificates issued."
@@ -602,7 +602,7 @@ EOF
 if [[ -f "/etc/nginx/risqinf.conf" ]]; then
   print_warn "Nginx is already configured."
   echo -e "1) Skip\n2) Overwrite"
-  read -p "Select [1-2]: " nginx_choice
+  read -rp "Select [1-2]: " nginx_choice
   [[ "$nginx_choice" == "2" ]] && nginx_install_logic
 else
   nginx_install_logic
@@ -663,7 +663,7 @@ EOF
 if [[ -f "/etc/haproxy/haproxy.cfg" ]]; then
   print_warn "HAProxy is already configured."
   echo -e "1) Skip\n2) Overwrite"
-  read -p "Select [1-2]: " haproxy_choice
+  read -rp "Select [1-2]: " haproxy_choice
   [[ "$haproxy_choice" == "2" ]] && haproxy_install_logic
 else
   haproxy_install_logic
@@ -833,8 +833,8 @@ ovpn_install_logic() {
   print_info "Installing OpenVPN TCP..."
   dnf install -y openvpn easy-rsa iptables-services >/dev/null 2>&1
   mkdir -p $WEB_DIR $EASYRSA_DIR /etc/openvpn/server
-  cp -r /usr/share/easy-rsa/3/* $EASYRSA_DIR/
-  cd $EASYRSA_DIR
+  cp -R /usr/share/easy-rsa/3/* "$EASYRSA_DIR"/
+  cd "$EASYRSA_DIR" || exit 1
 
   export EASYRSA_BATCH=1
   export EASYRSA_REQ_CN="SSHOnlyCA"
@@ -950,7 +950,7 @@ echo -e " Tip: configure Telegram (System -> Telegram Setup) for notifications."
 echo ""
 
 SELF="$(readlink -f "$0" 2>/dev/null)"
-cd /root 2>/dev/null
+cd /root || exit 1
 [[ -n "$SELF" && -f "$SELF" ]] && rm -f "$SELF" 2>/dev/null
 rm -f /root/install.sh /root/uninstall.sh 2>/dev/null
 exit 0

@@ -110,9 +110,7 @@ echo "[8/8] Removing firewall rules..."
 for p in 3303/tcp 109/tcp 80/tcp 443/tcp 1194/tcp; do
     firewall-cmd --permanent --zone=public --remove-port="$p" >/dev/null 2>&1
 done
-for p in 7300/udp; do
-    firewall-cmd --permanent --zone=public --remove-port="$p" >/dev/null 2>&1
-done
+firewall-cmd --permanent --zone=public --remove-port=7300/udp >/dev/null 2>&1
 firewall-cmd --permanent --direct --remove-rule ipv4 nat PREROUTING 0 -p udp --dport 53 -j REDIRECT --to-ports 5300 >/dev/null 2>&1
 firewall-cmd --permanent --remove-port=53/udp >/dev/null 2>&1
 firewall-cmd --permanent --remove-port=5300/udp >/dev/null 2>&1

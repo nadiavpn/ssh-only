@@ -54,7 +54,7 @@ if [ -f "$DROPBEAR_BIN" ]; then
     cp $DROPBEAR_BIN /usr/sbin/dropbear.bak
 fi
 
-rm -f $DROPBEAR_BIN $DROPBEAR_LIB/* $DROPBEAR_CONFIG/* $DROPBEAR_MAN
+rm -f "$DROPBEAR_BIN"; rm -f "${DROPBEAR_LIB:?}"/*; rm -f "${DROPBEAR_CONFIG:?}"/*; rm -f "$DROPBEAR_MAN"
 clear
 
 dnf groupinstall "Development Tools" -y && dnf install zlib-devel wget bzip2 -y

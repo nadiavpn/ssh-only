@@ -69,68 +69,36 @@ run_cc() {
     echo 3 > /proc/sys/vm/drop_caches
 }
 
-read_vnstat_usage() {
-  local interface=$1
-  local today=$(vnstat -i "$interface" 2>/dev/null | grep "today" | awk '{print $8" "$9}')
-  local yesterday=$(vnstat -i "$interface" 2>/dev/null | grep "yesterday" | awk '{print $8" "$9}')
-  local this_month=$(vnstat -i "$interface" -m 2>/dev/null | grep "$(date +"%b '%y")" | awk '{print $9" "$10}')
-  echo "$today;$yesterday;$this_month"
+vnstat_bytes() {
+  # Human-readable volume of today / yesterday / month (current calendar month).
+  if ! command -v jq >/dev/null 2>&1 || ! command -v vnstat >/dev/null 2>&1; then
+    echo "N/A|N/A|N/A"; return
+  fi
+  local ifaces sums
+  ifaces=$(vnstat --iflist 2>/dev/null | sed 's/Available interfaces: //')
+  if [ -z "$ifaces" ]; then echo "N/A|N/A|N/A"; return; fi
+
+  sums=$(for i in $ifaces; do vnstat -i "$i" --json 2>/dev/null; done | jq -s -r '
+    def bytes(x): (x.rx // 0) + (x.tx // 0);
+    reduce .[] as $o ({today:0, yest:0, month:0};
+      ($o.traffic.days   // [])                as $d |
+      ($o.traffic.months // [])                as $m |
+      ($d | sort_by(.date.year,.date.month,.date.day) | reverse) as $ds |
+      ($m | sort_by(.date.year,.date.month)            | reverse) as $ms |
+      .today += (($ds[0] // {rx:0,tx:0}) | bytes(.)) |
+      .yest  += (($ds[1] // {rx:0,tx:0}) | bytes(.)) |
+      .month += (($ms[0] // {rx:0,tx:0}) | bytes(.))
+    ) | "\(.today)|\(.yest)|\(.month)"' 2>/dev/null)
+  [ -z "$sums" ] && sums="0|0|0"
+
+  local h
+  h() { awk -v b="${1:-0}" 'BEGIN{
+          if (b+0 >= 1073741824)      printf "%.2f GB", b/1073741824;
+          else if (b+0 >= 1048576)    printf "%.2f MB", b/1048576;
+          else if (b+0 >= 1024)       printf "%.2f KB", b/1024;
+          else                        printf "%d B", b+0 }'; }
+  echo "$(h "$(echo "$sums" | cut -d'|' -f1)")|$(h "$(echo "$sums" | cut -d'|' -f2)")|$(h "$(echo "$sums" | cut -d'|' -f3)")"
 }
-
-convert_to_mb() {
-  local value=$1
-  local unit=$2
-  case $unit in
-    B) echo "scale=6; $value / 1048576" | bc ;;
-    KiB) echo "scale=6; $value / 1024" | bc ;;
-    MiB) echo "$value" ;;
-    GiB) echo "scale=6; $value * 1024" | bc ;;
-    TiB) echo "scale=6; $value * 1048576" | bc ;;
-    *) echo "0" ;;
-  esac
-}
-
-all_interfaces=$(vnstat --iflist 2>/dev/null | sed 's/Available interfaces: //')
-if [ -z "$all_interfaces" ]; then
-  ttoday="N/A"
-  tyest="N/A"
-  tmon="N/A"
-else
-  total_today=0
-  total_yesterday=0
-  total_month=0
-
-  for iface in $all_interfaces; do
-    result=$(read_vnstat_usage "$iface")
-    today=$(echo "$result" | awk -F';' '{print $1}')
-    yesterday=$(echo "$result" | awk -F';' '{print $2}')
-    month=$(echo "$result" | awk -F';' '{print $3}')
-
-    today_value=$(echo "$today" | awk '{print $1}')
-    today_unit=$(echo "$today" | awk '{print $2}')
-    yesterday_value=$(echo "$yesterday" | awk '{print $1}')
-    yesterday_unit=$(echo "$yesterday" | awk '{print $2}')
-    month_value=$(echo "$month" | awk '{print $1}')
-    month_unit=$(echo "$month" | awk '{print $2}')
-
-    total_today=$(echo "$total_today + $(convert_to_mb $today_value $today_unit)" | bc 2>/dev/null || echo 0)
-    total_yesterday=$(echo "$total_yesterday + $(convert_to_mb $yesterday_value $yesterday_unit)" | bc 2>/dev/null || echo 0)
-    total_month=$(echo "$total_month + $(convert_to_mb $month_value $month_unit)" | bc 2>/dev/null || echo 0)
-  done
-
-  format_usage() {
-    local value=$1
-    if (( $(echo "$value >= 1024" | bc -l 2>/dev/null || echo 0) )); then
-      echo "$(printf "%.2f" $(echo "$value / 1024" | bc 2>/dev/null || echo 0)) GB"
-    else
-      echo "$(printf "%.2f" $value) MB"
-    fi
-  }
-
-  ttoday=$(format_usage "$total_today")
-  tyest=$(format_usage "$total_yesterday")
-  tmon=$(format_usage "$total_month")
-fi
 
 ssh1=$(db_query "SELECT COUNT(*) FROM accounts WHERE protocol='ssh' AND status!='deleted';" 2>/dev/null); ssh1=${ssh1:-0}
 
@@ -146,6 +114,10 @@ OS1=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || echo "Linux OS")
 frem=$(free -h | grep "Mem:" | awk '{print $3 "/" $2}')
 cpu=$(top -bn1 | grep "Cpu(s)" | awk '{print $8"% idle"}')
 IPVPS=$(curl -s ifconfig.me 2>/dev/null || echo "N/A")
+TRAFIK=$(vnstat_bytes)
+ttoday=$(echo "$TRAFIK" | cut -d'|' -f1)
+tyest=$(echo "$TRAFIK" | cut -d'|' -f2)
+tmon=$(echo "$TRAFIK" | cut -d'|' -f3)
 
 clear
 ui_header "SSH ONLY VPN MANAGER"
@@ -181,7 +153,7 @@ ui_opt 9 "SlowDNS (SSH over DNS)"
 ui_opt x "Exit"
 ui_foot
 
-read -p " Select Option : " mm
+read -rp " Select Option : " mm
 case $mm in
 1) clear ; run_cc ; menu-ssh ;;
 2) clear ; run_cc ; add-bulk ;;

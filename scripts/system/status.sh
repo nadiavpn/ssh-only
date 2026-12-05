@@ -106,14 +106,14 @@ manage() {
     ui_foot
     read -rp " Select action : " a
     case "$a" in
-      1) systemctl start   "$unit" 2>/dev/null && ok "Started ${label}."   || err "Failed to start."; sleep 1 ;;
-      3) systemctl restart "$unit" 2>/dev/null && ok "Restarted ${label}." || err "Failed to restart."; sleep 1 ;;
-      4) systemctl enable --now "$unit" 2>/dev/null && ok "Enabled + started ${label}." || err "Failed to enable."; sleep 1 ;;
+      1) if systemctl start "$unit" 2>/dev/null; then ok "Started ${label}."; else err "Failed to start."; fi; sleep 1 ;;
+      3) if systemctl restart "$unit" 2>/dev/null; then ok "Restarted ${label}."; else err "Failed to restart."; fi; sleep 1 ;;
+      4) if systemctl enable --now "$unit" 2>/dev/null; then ok "Enabled + started ${label}."; else err "Failed to enable."; fi; sleep 1 ;;
       2) if confirm_critical "$unit" "stop"; then
-           systemctl stop "$unit" 2>/dev/null && ok "Stopped ${label}." || err "Failed to stop."; sleep 1
+           if systemctl stop "$unit" 2>/dev/null; then ok "Stopped ${label}."; else err "Failed to stop."; fi; sleep 1
          fi ;;
       5) if confirm_critical "$unit" "disable"; then
-           systemctl disable --now "$unit" 2>/dev/null && ok "Disabled + stopped ${label}." || err "Failed to disable."; sleep 1
+           if systemctl disable --now "$unit" 2>/dev/null; then ok "Disabled + stopped ${label}."; else err "Failed to disable."; fi; sleep 1
          fi ;;
       6) clear; ui_header "LOGS: ${label}"
          journalctl -u "$unit" -n 30 --no-pager 2>/dev/null || warn "No logs available."

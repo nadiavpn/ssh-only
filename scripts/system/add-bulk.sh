@@ -34,7 +34,7 @@ success=0
 sent=0
 
 for (( i=1; i<=count; i++ )); do
-  user="${prefix}$(gen_pass 4 | tr 'A-Z' 'a-z')"
+  user="${prefix}$(gen_pass 4 | tr '[:upper:]' '[:lower:]')"
   pass=$(gen_pass 10)
   if acc_ssh_create "$user" "$pass" "$limit_ip" "$days" >/dev/null 2>&1; then
     success=$((success+1)); echo "SSH  $user / $pass"

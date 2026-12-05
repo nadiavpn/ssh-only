@@ -198,7 +198,7 @@ sd_set_domain() {
   sd_write_unit
   if sd_service_active; then systemctl restart slowdns; fi
   ok "Zone set to: $dom"
-  [[ "$(sd_service_active && echo y)" == "y" ]] || warn "Service not running; start it from the menu."
+  if sd_service_active; then :; else warn "Service not running; start it from the menu."; fi
   sleep 1
 }
 
@@ -270,9 +270,9 @@ sd_control() {
     ui_foot
     read -rp " Select action : " a
     case "$a" in
-      1) systemctl start slowdns && ok "Started." || err "Failed."; sleep 1 ;;
-      2) systemctl stop slowdns && ok "Stopped." || err "Failed."; sleep 1 ;;
-      3) systemctl restart slowdns && ok "Restarted." || err "Failed."; sleep 1 ;;
+      1) if systemctl start slowdns; then ok "Started."; else err "Failed."; fi; sleep 1 ;;
+      2) if systemctl stop slowdns; then ok "Stopped."; else err "Failed."; fi; sleep 1 ;;
+      3) if systemctl restart slowdns; then ok "Restarted."; else err "Failed."; fi; sleep 1 ;;
       4) clear; ui_header "SLOWDNS LOGS"
          journalctl -u slowdns -n 40 --no-pager 2>/dev/null || warn "No logs."
          ui_back ;;

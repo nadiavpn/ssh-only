@@ -23,7 +23,7 @@ line
 echo -e "${WHITE}  RESTORE BACKUP${NC}"
 line
 
-backup_file=$(ls -t "$backup_dir"/backup-*.zip 2>/dev/null | head -1)
+backup_file=$(find "$backup_dir" -maxdepth 1 -name 'backup-*.zip' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
 if [[ -z "$backup_file" ]]; then
   read -rp "Path to backup .zip: " backup_file
 fi

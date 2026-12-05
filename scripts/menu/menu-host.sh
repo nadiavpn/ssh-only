@@ -18,7 +18,7 @@ function install_acme() {
         export PATH=~/.acme.sh:$PATH
     fi
 
-    random_prefix=$(tr -dc a-z </dev/urandom | head -c5)
+    random_prefix=$(tr -dc 'a-z' </dev/urandom | head -c5)
     random_number=$(shuf -i 1000-9999 -n 1)
     acme_email="${random_prefix}${random_number}@risqinf.biz.id"
 
@@ -51,8 +51,8 @@ cert() {
     clear
 
     ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
-    ~/.acme.sh/acme.sh --issue -d $domain --standalone -k ec-256
-    ~/.acme.sh/acme.sh --installcert -d $domain \
+    ~/.acme.sh/acme.sh --issue -d "$domain" --standalone -k ec-256
+    ~/.acme.sh/acme.sh --installcert -d "$domain" \
         --fullchainpath "${AS_ETC}/xray.crt" \
         --keypath "${AS_ETC}/xray.key" \
         --ecc
@@ -81,7 +81,7 @@ addhost() {
     clear
     ui_header "CHANGE DOMAIN / HOST"
     echo -e " Current domain:"
-    echo -e " ${GREEN}$(cat "${AS_DOMAIN_FILE}" 2>/dev/null || echo "Not set")${NC}"
+    echo -e " ${green}$(cat "${AS_DOMAIN_FILE}" 2>/dev/null || echo "Not set")${NC}"
     echo ""
     read -rp " New Domain/Host: " -e host
     echo ""

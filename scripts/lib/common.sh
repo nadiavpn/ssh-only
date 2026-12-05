@@ -15,7 +15,8 @@ export AS_DB="${AS_ETC}/ssh.db"
 export AS_DOMAIN_FILE="${AS_ETC}/domain"
 export AS_BOTKEY="${AS_ETC}/bot.key"
 export AS_CHATID="${AS_ETC}/client.id"
-export AS_LIBDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+AS_LIBDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export AS_LIBDIR
 
 # --- Colors ---
 export NC='\033[0m'
@@ -137,7 +138,7 @@ ensure_nologin_shell() {
 }
 
 duration_to_seconds() {
-  local d="$1" v="${1%?}" u="${1: -1}"
+  local v="${1%?}" u="${1: -1}"
   case "$u" in
     m) echo $(( v * 60 ));;
     h) echo $(( v * 3600 ));;

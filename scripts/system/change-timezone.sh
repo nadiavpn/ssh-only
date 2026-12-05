@@ -13,7 +13,7 @@ current_tz=$(timedatectl | grep "Time zone" | awk '{print $3}')
 echo "Current Timezone: $current_tz"
 echo ""
 echo "Example Timezones: Asia/Jakarta, Asia/Kuala_Lumpur, UTC"
-read -p "Enter New Timezone: " new_tz
+read -rp "Enter New Timezone: " new_tz
 
 if [[ -z "$new_tz" ]]; then
     echo "Timezone cannot be empty."
