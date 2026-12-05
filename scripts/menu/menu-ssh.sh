@@ -11,7 +11,10 @@ menu_ssh() {
   # Bound the depth: see menu_depth_guard in lib/common.sh.
   menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
     clear
-    ui_header "SSH / OPENVPN PANEL"
+    ui_header "SSH • UDP • SLOWDNS PANEL"
+    echo -e " ${WHITE}One account works on: SSH, WS/TLS, SlowDNS,${NC}"
+    echo -e " ${WHITE}UDP ZiVPN (same password) and OpenVPN.${NC}"
+    ui_rule
     ui_opt 1 "Create Account"
     ui_opt 2 "Trial Account"
     ui_opt 3 "Delete Account"

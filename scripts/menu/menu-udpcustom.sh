@@ -328,7 +328,7 @@ menu_udpcustom() {
   ui_opt 6 "Reinstall / update binary"
   ui_opt 7 "Uninstall"
   ui_rule
-  ui_opt 0 "Back to System Menu"
+  ui_opt 0 "Back to Main Menu"
   ui_foot
   read -rp " Select option : " opt
   # No input (stdin closed): leave instead of looping in place.
@@ -341,7 +341,7 @@ menu_udpcustom() {
     5) uc_set_pass ;;
     6) uc_install force ;;
     7) uc_uninstall ;;
-    0|x|X) clear ; menu-system ;;
+    0|x|X) clear ; menu ;;
     *) err "Pilihan salah."; sleep 1 ;;
   esac
   menu_udpcustom

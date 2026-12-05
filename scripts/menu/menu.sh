@@ -96,13 +96,15 @@ vnstat_bytes() {
   echo "$(h "$(echo "$sums" | cut -d'|' -f1)")|$(h "$(echo "$sums" | cut -d'|' -f2)")|$(h "$(echo "$sums" | cut -d'|' -f3)")"
 }
 
-ssh1=$(db_query "SELECT COUNT(*) FROM accounts WHERE protocol='ssh' AND status!='deleted';" 2>/dev/null); ssh1=${ssh1:-0}
+# Active only: "status != deleted" also counted expired accounts as active.
+ssh1=$(db_query "SELECT COUNT(*) FROM accounts WHERE protocol='ssh' AND status='active';" 2>/dev/null); ssh1=${ssh1:-0}
 
 resshws=$(ssh_stack_badge)
 resngx=$(svc_badge nginx)
 reshap=$(svc_badge haproxy)
 resovpn=$(svc_badge openvpn-server@server-tcp-1194)
 ressd=$(svc_badge slowdns)
+resudp=$(svc_badge zivpn)
 resdb=$(svc_badge dropbear)
 # HAProxy listening on 443 is what clients actually use for TLS; the unit can
 # be "active" while its binds failed, so the port itself is what gets shown.
@@ -135,7 +137,8 @@ ui_kv "RAM"      "$frem"
 ui_kv "CPU"      "$cpu"
 ui_kv "Traffic"  "$ttoday / $tyest / $tmon  (day/yest/mon)"
 ui_rule
-printf " ${WHITE}%-12s${NC} ${CYAN}:${NC} SSH Active ${GREEN}%s${NC}\n" "Accounts" "$ssh1"
+# One SSH account covers every transport (ZiVPN uses the same password).
+printf " ${WHITE}%-12s${NC} ${CYAN}:${NC} ${GREEN}%s${NC} active ${WHITE}(SSH • UDP • SlowDNS)${NC}\n" "Accounts" "$ssh1"
 ui_rule
 # One service per line: the labels are already indented by lib/common.sh, so
 # they line up under the header like every other value on this screen.
@@ -147,9 +150,10 @@ ui_status "HAProxy"   "$reshap"
 ui_status "HAProxy 443" "$resport443"
 ui_status "OpenVPN"   "$resovpn"
 ui_status "SlowDNS"   "$ressd"
+ui_status "UDP ZiVPN" "$resudp"
 ui_rule
 ui_label "ACCOUNTS"
-ui_opt 1 "SSH / OpenVPN Panel"
+ui_opt 1 "SSH • UDP • SlowDNS Panel"
 ui_opt 2 "Auto Bulk Create (SSH)"
 ui_opt 3 "Account Cleaner"
 ui_opt 4 "User Checker"
@@ -162,6 +166,7 @@ ui_opt 8 "Domain & Certificate"
 ui_rule
 ui_label "SERVICES & UPDATES"
 ui_opt 9 "SlowDNS (SSH over DNS)"
+ui_opt 11 "UDP Custom (ZiVPN)"
 ui_opt 00 "Banner SSH"
 ui_opt 10 "Update Script"
 ui_rule
@@ -188,6 +193,7 @@ case $mm in
 7) clear ; run_cc ; menu-dropbear ;;
 8) clear ; run_cc ; menu-host ;;
 9) clear ; run_cc ; menu-slowdns ;;
+11) clear ; run_cc ; menu-udpcustom ;;
 x|X) clear ; exit 0 ;;
 00) clear ; run_cc ; menu-banner ;;
 10) clear ; run_cc ; menu-update ;;
