@@ -52,6 +52,7 @@ fi
 
 db_set_expired "ssh" "$user" "$new_epoch"
 db_audit "recover" "ssh" "$user" "+${days}d"
+zivpn_sync
 ok "Recovered '$user' (expires in ${days} days)."
 line
 read -n 1 -s -r -p "Press any key to menu..."

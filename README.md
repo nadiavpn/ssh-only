@@ -22,7 +22,7 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   `/var/log/badvpn-build.log`; if both builds fail, the installer prints the
   last lines and continues — only UDPGW stays unavailable.
 - **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 (udp/5300 is redirected to it) -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
-- **UDP Custom (ziVPN)**: UDP tunnelling server for the ziVPN Tunnel app. Menu: System -> 12. Binary from `zahidbd2/udp-zivpn` v1.4.9 (`/usr/local/bin/zivpn`), config in `/etc/zivpn/config.json`, service `zivpn.service`. Default `listen` is `:36712` (a single free high port). A range (e.g. `20000-30000`) also works; the menu refuses one that includes udp/53 or 5300, which SlowDNS needs. The installer generates a random password and prints it; change it in the menu. (`zi`, the app's public default, is never used: anyone could use a server that kept it.) The config holds customer passwords, so it is `chmod 600`.
+- **UDP Custom (ziVPN)**: UDP tunnelling server for the ziVPN Tunnel app. Menu: System -> 12. Binary from `zahidbd2/udp-zivpn` v1.4.9 (`/usr/local/bin/zivpn`), config in `/etc/zivpn/config.json`, service `zivpn.service`. Default `listen` is `:36712` (a single free high port). A range (e.g. `20000-30000`) also works; the menu refuses one that includes udp/53 or 5300, which SlowDNS needs. **Every SSH account works in ZiVPN too, with the same password**: the password list is rebuilt from the active SSH accounts whenever one is created, renewed, recovered, expired or deleted (`zivpn-sync` does it by hand), and the account details shown on screen and sent to Telegram include the ZiVPN block. ZiVPN has no usernames, so Limit IP is not enforced there. Extra passwords outside the SSH accounts are set in the menu (`/etc/ssh-only/zivpn-extra`); `zi`, the app's public default, is always refused. zivpn restarts only when the list changes, which drops connected ZiVPN users for a moment. The config holds customer passwords, so it is `chmod 600`.
 
   Note on `1-65535`: that range includes the ports SlowDNS and BadVPN use. The
   panel warns about it, and menu option 4 lets you set a narrower range (for
@@ -33,7 +33,7 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   our own hostnames (`domain`, `www.domain`) to the web/WebSocket stack,
   and any other SNI — including the hostname a VPN app invents — to SSH.
   Clients that do not send SNI still work through the HTTP sniff fallback.
-- **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass.
+- **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass. One SSH account covers every transport: OpenSSH, Dropbear, WS/TLS, SlowDNS (forwards to Dropbear), BadVPN UDPGW and ZiVPN (same password).
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
 - **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`), auto-expire daemon (`auto-expire`).
 - **Automatic Cache & Log Cleaner**: daily systemd timer (`clean.timer`) that purges apt cache, vacuums the journal, trims tmp and oversized logs, deletes old backups, and drops the page cache. Manual menu: System -> Cache / Log Cleaner.

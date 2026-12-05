@@ -2035,6 +2035,9 @@ EOF
     [[ -z "$port" ]] && port="(dari config)"
   fi
 
+  # Every active SSH account's password is also a ZiVPN password.
+  /usr/local/sbin/zivpn-sync >/dev/null 2>&1 || true
+
   cat >/etc/systemd/system/zivpn.service <<'EOF'
 [Unit]
 Description=UDP Custom (ziVPN) Server

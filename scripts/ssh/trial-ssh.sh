@@ -31,6 +31,7 @@ if ! db_insert_account "ssh" "$user" "$pass" 0 "$limit_ip" "$exp_epoch"; then
   userdel --force "$user" >/dev/null 2>&1; err "database insert failed; trial not created"; exit 1
 fi
 db_audit "create" "ssh" "$user" "trial ${duration}"
+zivpn_sync
 
 exp_disp=$(date -d "@${exp_epoch}" +"%Y-%m-%d %H:%M:%S")
 [[ "$limit_ip" == "0" ]] && ip_disp="Unlimited" || ip_disp="$limit_ip"

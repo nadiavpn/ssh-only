@@ -32,6 +32,8 @@ exp_disp=$(date -d "@${exp_epoch}" +"%Y-%m-%d %H:%M:%S")
 [[ "$limit_ip" == "0" ]] && ip_disp="Unlimited" || ip_disp="$limit_ip"
 success=0
 sent=0
+# Sync ZiVPN once at the end instead of restarting it for every account.
+export ZIVPN_DEFER_SYNC=1
 
 for (( i=1; i<=count; i++ )); do
   user="${prefix}$(gen_pass 4 | tr '[:upper:]' '[:lower:]')"
@@ -44,6 +46,8 @@ for (( i=1; i<=count; i++ )); do
   fi
 done
 
+unset ZIVPN_DEFER_SYNC
+zivpn_sync
 line
 ok "Created ${success}/${count} SSH accounts."
 if tg_is_configured; then

@@ -12,6 +12,54 @@ LIBD="$(dirname "${BASH_SOURCE[0]}")"
 . "$LIBD/common.sh"
 . "$LIBD/db.sh"
 
+# ---- UDP (ZiVPN) ----
+# ZiVPN logs in with a password only, checked against the list in its
+# config.json. That list is rebuilt from the database: the password of every
+# active SSH account, plus any set by hand in System -> 12 (ZIVPN_EXTRA). So
+# an SSH account also works in the ZiVPN app with the same password, and
+# stops working there when it expires or is deleted. ZiVPN has no usernames,
+# so Limit IP cannot be enforced on it.
+ZIVPN_CONF="/etc/zivpn/config.json"
+ZIVPN_EXTRA="${AS_ETC}/zivpn-extra"   # manual passwords, one per line
+ZIVPN_LOCK="${AS_ETC}/zivpn-lock"     # used when there is no password at all
+
+zivpn_installed() { [[ -x /usr/local/bin/zivpn && -f "$ZIVPN_CONF" ]]; }
+zivpn_port() { jq -r '.listen // empty' "$ZIVPN_CONF" 2>/dev/null | sed 's/^://'; }
+
+# Rebuild the password list. zivpn is restarted only when the list changed,
+# since a restart drops connected ZiVPN users for a moment. Bulk runs set
+# ZIVPN_DEFER_SYNC=1 and sync once at the end.
+zivpn_sync() {
+  [[ -n "${ZIVPN_DEFER_SYNC:-}" ]] && return 0
+  zivpn_installed || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  # First run: the passwords already in the config become the manual ones.
+  if [[ ! -f "$ZIVPN_EXTRA" ]]; then
+    ( umask 077; jq -r '.auth.config // [] | .[]' "$ZIVPN_CONF" 2>/dev/null | grep -vx 'zi' >"$ZIVPN_EXTRA" )
+  fi
+  local want have tmp
+  # "zi" is the app's public default: never accept it, whoever set it.
+  want=$( { db_query "SELECT secret FROM accounts WHERE protocol='ssh' AND status='active';"
+            cat "$ZIVPN_EXTRA" 2>/dev/null; } | grep -vx 'zi' \
+          | jq -Rsc 'split("\n") | map(select(length > 0)) | unique')
+  if [[ "$want" == "[]" ]]; then
+    # An empty list must not mean "no password needed": keep one that
+    # nobody knows, generated once so it does not cause a restart each time.
+    [[ -s "$ZIVPN_LOCK" ]] || ( umask 077; gen_pass 32 >"$ZIVPN_LOCK" )
+    want=$(jq -nc --arg p "$(cat "$ZIVPN_LOCK")" '[$p]')
+  fi
+  have=$(jq -c '.auth.config // [] | unique' "$ZIVPN_CONF" 2>/dev/null)
+  [[ "$want" == "$have" ]] && return 0
+  tmp=$(mktemp "${ZIVPN_CONF}.XXXXXX") || return 1
+  if jq --argjson pw "$want" '.auth.mode = "passwords" | .auth.config = $pw' "$ZIVPN_CONF" >"$tmp" 2>/dev/null; then
+    chmod 600 "$tmp"; mv -f "$tmp" "$ZIVPN_CONF"
+  else
+    rm -f "$tmp"; return 1
+  fi
+  systemctl is-active --quiet zivpn && systemctl restart zivpn >/dev/null 2>&1
+  return 0
+}
+
 # ---- SSH ACCOUNTS ----
 # Date to give useradd/chage -E for an expiry time. PAM treats an account as
 # expired from 00:00 UTC on that date (07:00 WIB), so passing the real date
@@ -61,6 +109,7 @@ acc_ssh_create() {
     err "database insert failed; account not created"; return 1
   fi
   db_audit "create" "ssh" "$user" "ip=${limit_ip} days=${days}"
+  zivpn_sync
   return 0
 }
 
@@ -72,6 +121,7 @@ acc_ssh_delete() {
   id "$user" &>/dev/null && userdel --force "$user" >/dev/null 2>&1
   db_set_status "ssh" "$user" "deleted"
   db_audit "delete" "ssh" "$user" ""
+  zivpn_sync
   return 0
 }
 
@@ -100,6 +150,7 @@ acc_ssh_renew() {
   fi
   db_set_expired "ssh" "$user" "$new" || { err "database update failed" >&2; return 1; }
   db_audit "renew" "ssh" "$user" "+${days}d"
+  zivpn_sync >&2
   echo "$new"
   return 0
 }
@@ -147,6 +198,13 @@ ssh_print_cli() {
     echo -e " ${WHITE}SlowDNS Client :${NC}"
     echo -e " ${GREEN}dnstt-client -udp ${sip}:53 -pubkey ${npk} ${ns} 127.0.0.1:2222${NC}"
   fi
+  if zivpn_installed; then
+    ui_rule
+    ui_kv "ZiVPN UDP"   "${d} / ${sip}"
+    ui_kv "Port UDP"    "$(zivpn_port)"
+    ui_kv "Password"    "$pass (same as SSH)" "$CYAN"
+    ui_kv "Obfs"        "zivpn"
+  fi
   ui_foot
 }
 
@@ -191,6 +249,17 @@ EOF
 <b>Public Key :</b> <code>${npk}</code>
 <b>Client     :</b>
 <code>dnstt-client -udp ${sip}:53 -pubkey ${npk} ${ns} 127.0.0.1:2222</code>
+<b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
+EOF
+  fi
+  # ZiVPN block: same password as the SSH account.
+  if zivpn_installed; then
+    cat <<EOF
+<b>⊹ ZIVPN (UDP) ⊹</b>
+<b>Host     :</b> <code>${d}</code> / <code>${sip}</code>
+<b>Port UDP :</b> <code>$(zivpn_port)</code>
+<b>Password :</b> <code>${pass}</code>
+<b>Obfs     :</b> <code>zivpn</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
 EOF
   fi

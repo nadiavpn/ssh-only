@@ -71,6 +71,7 @@ while IFS=$'\x1f' read -r u p e; do
 done < <(db_query "SELECT username, secret, expired_at FROM accounts
                    WHERE protocol='ssh' AND status='active';" $'\x1f')
 ok "${n} SSH account(s) active."
+zivpn_sync
 
 line
 ok "Restore complete."

@@ -14,6 +14,7 @@ now=$(date +%s)
 mapfile -t due < <(db_query "SELECT username FROM accounts
                              WHERE protocol='ssh' AND status='active' AND expired_at < ${now};")
 
+expired=0
 for user in "${due[@]}"; do
   [[ -z "$user" ]] && continue
   # Claim the row before touching the Unix user: a renewal made since the
@@ -28,6 +29,9 @@ for user in "${due[@]}"; do
   acc_ssh_kick "$user"
   id "$user" &>/dev/null && userdel --force "$user" >/dev/null 2>&1
   db_audit "expire" "ssh" "$user" ""
+  expired=$((expired+1))
   tg_send "<b>[ SSH EXPIRED ]</b>%0AUsername: <code>${user}</code>"
 done
+# Expired passwords stop working in ZiVPN too (one restart for the batch).
+(( expired > 0 )) && zivpn_sync
 exit 0

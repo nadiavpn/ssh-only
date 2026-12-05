@@ -5,6 +5,8 @@
 # License: Apache License 2.0 (see LICENSE file)
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
+# zivpn_sync: SSH account passwords are ZiVPN passwords too (lib/account.sh).
+[[ -f /usr/local/sbin/lib/account.sh ]] && . /usr/local/sbin/lib/account.sh
 
 UC_BIN="/usr/local/bin/zivpn"
 UC_DIR="/etc/zivpn"
@@ -154,9 +156,14 @@ uc_install() {
   if [[ ! -f "$UC_CONF" || -z "$cur_pw" || "$cur_pw" == "zi" ]]; then
     local newpw; newpw="$(uc_gen_pass)"
     uc_write_conf "$(uc_port | grep -E '^[0-9]+(-[0-9]+)?$' || echo "$UC_PORT_DEFAULT")" "$newpw"
-    ok "Password UDP Custom: ${newpw}  (ubah di menu -> Set password)"
+    # Keep it as a manual password, next to the SSH accounts' ones.
+    ( umask 077; grep -vx 'zi' "$ZIVPN_EXTRA" 2>/dev/null; echo "$newpw" ) >"${ZIVPN_EXTRA}.new" &&
+      mv -f "${ZIVPN_EXTRA}.new" "$ZIVPN_EXTRA"
+    ok "Password manual UDP Custom: ${newpw}"
   fi
   chmod 600 "$UC_CONF" 2>/dev/null
+  # Add the password of every active SSH account.
+  db_init >/dev/null 2>&1; zivpn_sync
   uc_write_unit
   uc_sysctl
 
@@ -203,23 +210,34 @@ uc_set_port() {
   sleep 1
 }
 
+uc_extra_list() { grep -v '^$' "$ZIVPN_EXTRA" 2>/dev/null | paste -sd, -; }
+uc_ssh_count() { db_query "SELECT COUNT(*) FROM accounts WHERE protocol='ssh' AND status='active';" 2>/dev/null; }
+
+# Password akun SSH aktif otomatis berlaku di ZiVPN (zivpn_sync). Menu ini
+# hanya mengatur password TAMBAHAN di luar akun SSH.
 uc_set_pass() {
   clear
-  ui_header "SET PASSWORD UDP CUSTOM"
-  ui_kv "Sekarang" "$(uc_passwords | sed 's/^$/(kosong)/')"
-  echo -e " ${WHITE}Boleh beberapa, pisah dengan koma. Contoh: rahasia1,rahasia2${NC}"
-  echo -e " ${WHITE}Huruf, angka dan . _ @ - saja.${NC}"
+  ui_header "PASSWORD MANUAL UDP CUSTOM"
+  ui_kv "Akun SSH"  "$(uc_ssh_count) akun aktif (password SSH = password ZiVPN)"
+  ui_kv "Manual"    "$(uc_extra_list | sed 's/^$/(kosong)/')"
+  ui_rule
+  echo -e " ${WHITE}Password tambahan di luar akun SSH. Pisah dengan koma.${NC}"
+  echo -e " ${WHITE}Huruf, angka dan . _ @ - saja. Ketik - untuk mengosongkan.${NC}"
   ui_rule
   read -rp " Password : " inp
   inp="${inp// /}"
   [[ -z "$inp" ]] && { warn "Dibatalkan."; sleep 1; return; }
-  local pw x; IFS=',' read -r -a pw <<< "$inp"
-  for x in "${pw[@]}"; do
-    uc_valid_pass "$x" || { err "Password tidak valid: ${x}"; sleep 2; return; }
-  done
-  uc_write_conf "$(uc_port)" "${pw[@]}"
-  uc_active && systemctl restart zivpn
-  ok "Password diperbarui (${#pw[@]} entri)."
+  local pw=() x
+  if [[ "$inp" != "-" ]]; then
+    IFS=',' read -r -a pw <<< "$inp"
+    for x in "${pw[@]}"; do
+      uc_valid_pass "$x" || { err "Password tidak valid: ${x}"; sleep 2; return; }
+      [[ "$x" == "zi" ]] && { err "\"zi\" adalah password bawaan aplikasi; pakai yang lain."; sleep 2; return; }
+    done
+  fi
+  ( umask 077; [[ ${#pw[@]} -gt 0 ]] && printf '%s\n' "${pw[@]}"; true ) >"$ZIVPN_EXTRA"
+  db_init >/dev/null 2>&1
+  if zivpn_sync; then ok "Password manual diperbarui (${#pw[@]} entri)."; else err "Gagal menulis ${UC_CONF}."; fi
   sleep 1
 }
 
@@ -233,10 +251,12 @@ uc_show() {
   ui_kv "Host / IP"  "$(get_ip)"
   ui_kv "Port"       "$(uc_port) (udp)" "$CYAN"
   ui_kv "Obfs"       "$UC_OBFS" "$CYAN"
-  ui_kv "Password"   "$(uc_passwords)" "$CYAN"
+  # The list holds every customer's SSH password: show only the manual ones.
+  ui_kv "Password"   "password akun SSH pelanggan" "$CYAN"
+  ui_kv "Manual"     "$(uc_extra_list | sed 's/^$/(kosong)/')" "$CYAN"
   ui_rule
   echo -e " ${WHITE}Isikan di aplikasi (ziVPN Tunnel / SSH UDP):${NC}"
-  echo -e "  ${GREEN}Host $(get_ip)   Port $(uc_port)   Obfs ${UC_OBFS}   Pass $(uc_passwords)${NC}"
+  echo -e "  ${GREEN}Host $(get_ip)   Port $(uc_port)   Obfs ${UC_OBFS}   Pass <password SSH>${NC}"
   ui_foot
   ui_back
 }
@@ -294,7 +314,8 @@ menu_udpcustom() {
   if uc_installed; then
     ui_status "Service" "$(svc_badge zivpn)  ${CYAN}udp/$(uc_port)${NC}"
     ui_kv "Obfs"     "$UC_OBFS"
-    ui_kv "Password" "$(uc_passwords | sed 's/^$/(kosong)/')"
+    ui_kv "Akun SSH" "$(uc_ssh_count) aktif (password SSH berlaku)"
+    ui_kv "Manual"   "$(uc_extra_list | sed 's/^$/(kosong)/')"
   else
     ui_kv "Status" "Belum terpasang" "$RED"
   fi
@@ -303,7 +324,7 @@ menu_udpcustom() {
   ui_opt 2 "Info client (host, port, password)"
   ui_opt 3 "Service control (start/stop/log)"
   ui_opt 4 "Set port / range"
-  ui_opt 5 "Set password"
+  ui_opt 5 "Password manual (selain akun SSH)"
   ui_opt 6 "Reinstall / update binary"
   ui_opt 7 "Uninstall"
   ui_rule
