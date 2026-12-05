@@ -50,6 +50,7 @@ systemctl daemon-reload
 echo "[3/8] Removing binaries and runtime files..."
 rm -f /usr/local/bin/ssh-ws
 rm -f /usr/local/bin/dnstt-server /usr/local/bin/dnstt-client
+rm -f /usr/local/bin/ssh-ws.prev /usr/local/bin/ssh-ws.go /usr/local/bin/ssh-ws.wild
 rm -rf /etc/slowdns
 rm -rf /etc/badvpn
 rm -rf /etc/zivpn
@@ -62,7 +63,7 @@ echo "[4/8] Removing management scripts and libraries..."
 rm -rf /usr/local/sbin/lib
 for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     add-ssh trial-ssh delete-ssh renew-ssh recovery-ssh cek-ssh config-ssh list-ssh limit-ip-ssh \
-    add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall menu-udpcustom menu-banner diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
+    add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall menu-udpcustom menu-banner menu-wildhttp diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
     rm -f "/usr/local/sbin/$cmd"
 done
 
