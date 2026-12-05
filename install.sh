@@ -93,24 +93,28 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
-# --- OS check: Debian 13 (trixie) or Ubuntu 22.04 / 24.04 ---
+# --- OS check: any Debian or Ubuntu release (apt-based) ---
 . /etc/os-release 2>/dev/null
-OS_OK=0
-case "${ID:-}" in
-  debian)
-    [[ "${VERSION_ID:-}" == 13* ]] && OS_OK=1
-    ;;
-  ubuntu)
-    case "${VERSION_ID:-}" in
-      22.04|24.04) OS_OK=1 ;;
-    esac
-    ;;
-esac
+# Allow an override for derivatives (Kali, Linux Mint, Pop!_OS, ...):
+#   SSH_ONLY_ALLOW_OS=1 ./install.sh
+if [[ "${SSH_ONLY_ALLOW_OS:-0}" == "1" ]]; then
+  OS_OK=1
+elif [[ "${ID:-}" == "debian" || "${ID_LIKE:-}" == *debian* ]]; then
+  OS_OK=1
+elif [[ "${ID:-}" == "ubuntu" || "${ID_LIKE:-}" == *ubuntu* ]]; then
+  OS_OK=1
+else
+  OS_OK=0
+fi
 if [[ "$OS_OK" -ne 1 ]]; then
-  echo -e "${RED}Error: supported OS: Debian 13 (trixie) or Ubuntu 22.04 / 24.04.${NC}"
+  echo -e "${RED}Error: this installer needs an apt-based Debian/Ubuntu system.${NC}"
   echo -e "${YELLOW}Detected: ${PRETTY_NAME:-unknown}${NC}"
+  echo -e "${YELLOW}To force it on a derivative: SSH_ONLY_ALLOW_OS=1 ./install.sh${NC}"
   exit 1
 fi
+# Best effort: note what we detected (all releases are accepted, including
+# Debian 10/11/12/13 and testing/sid, Ubuntu 18.04 through 26.04).
+OS_RELEASE_NOTE="${PRETTY_NAME:-Debian/Ubuntu}"
 export DEBIAN_FRONTEND=noninteractive
 
 detect_resources

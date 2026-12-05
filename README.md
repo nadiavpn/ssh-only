@@ -214,13 +214,23 @@ ss -tulpn | grep -E ':(80|443|8888)\b'
 
 ## Supported OS
 
-- Debian 13 (trixie) — x86_64 / aarch64
-- Ubuntu 22.04 LTS, Ubuntu 24.04 LTS — x86_64 / aarch64
+Any apt-based Debian or Ubuntu system. Both are accepted by release family
+(`ID_LIKE`), so every version works without pinning one:
 
-> Ubuntu 22.04 ships nginx 1.18, so the generated `nginx.conf` deliberately
-> avoids newer directives (`limit_nofile`, `worker_cpu_affinity`). The config
-> is validated with `nginx -t`; if it fails, the reason is printed and the
-> packaged default is restored so nginx can still start.
+- Debian: 10 (buster), 11 (bullseye), 12 (bookworm), 13 (trixie), testing, sid
+- Ubuntu: 18.04, 20.04, 22.04, 24.04, 24.10, 25.04, 25.10 and later
+- Derivatives (Linux Mint, Kali, Pop!_OS, ...) are accepted through `ID_LIKE`
+
+To force it on a non-Debian system (not recommended):
+
+```bash
+SSH_ONLY_ALLOW_OS=1 ./install.sh
+```
+
+The generated `nginx.conf` avoids version-specific directives (no
+`limit_nofile`, no `worker_cpu_affinity`), and it is validated with `nginx -t`;
+if it fails, the reason is printed and the packaged default is restored so
+nginx can still start.
 
 ## REST API (ssh-ws)
 
