@@ -24,7 +24,7 @@ fi
 
 echo "[1/8] Stopping and disabling services..."
 SERVICES=(
-    haproxy nginx dropbear ssh-ws slowdns
+    haproxy nginx dropbear ssh-ws slowdns badvpn
     autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
     openvpn-server@server-tcp-1194
 )
@@ -36,6 +36,7 @@ done
 echo "[2/8] Removing systemd unit files..."
 rm -f /etc/systemd/system/ssh-ws.service
 rm -f /etc/systemd/system/slowdns.service
+rm -f /etc/systemd/system/badvpn.service
 rm -f /etc/systemd/system/dropbear.service
 rm -f /etc/systemd/system/autoexpire.timer   /etc/systemd/system/autoexpire.service
 rm -f /etc/systemd/system/limit-ip-ssh.timer /etc/systemd/system/limit-ip-ssh.service
@@ -48,6 +49,7 @@ echo "[3/8] Removing binaries and runtime files..."
 rm -f /usr/local/bin/ssh-ws
 rm -f /usr/local/bin/dnstt-server /usr/local/bin/dnstt-client
 rm -rf /etc/slowdns
+rm -rf /etc/badvpn
 rm -f /var/log/ssh-ws.log
 rm -f /etc/rsyslog.d/00-ssh-only-secure.conf
 systemctl restart rsyslog 2>/dev/null

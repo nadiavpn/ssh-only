@@ -44,6 +44,7 @@ diag() {
   check_unit nginx Nginx
   check_unit haproxy HAProxy
   check_unit slowdns SlowDNS
+  check_unit badvpn "BadVPN UDPGW"
   check_unit openvpn-server@server-tcp-1194 OpenVPN
   ui_rule
 
@@ -63,6 +64,7 @@ diag() {
   check_port tcp 8888 "WS direct"
   check_port tcp 8081 "API ssh-ws"
   check_port udp 53 SlowDNS
+  check_port tcp 7300 "BadVPN UDPGW"
   check_port tcp 1194 OpenVPN
   ui_rule
 

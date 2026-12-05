@@ -491,6 +491,62 @@ else
   print_info "AppArmor not active; continuing."
 fi
 
+# --- BadVPN UDPGW (UDP gateway on 7300, needed for games/VoIP over SSH) ---
+badvpn_install_logic() {
+  print_info "Building BadVPN UDPGW (port 7300)..."
+
+  mkdir -p /etc/badvpn
+  if [[ -x /etc/badvpn/badvpn-udpgw ]]; then
+    print_success "BadVPN UDPGW already built."
+  else
+    apt-get install -y build-essential cmake git libssl-dev >/dev/null 2>&1
+    local tmp; tmp=$(mktemp -d)
+    if git clone --depth 1 --branch 1.999.130 https://github.com/ambrop72/badvpn.git "$tmp/badvpn" >/dev/null 2>&1; then
+      mkdir -p "$tmp/badvpn/build"
+      if (cd "$tmp/badvpn/build" && \
+          cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 >/dev/null 2>&1 && \
+          make -j"$(nproc)" >/dev/null 2>&1); then
+        install -m 0755 "$tmp/badvpn/build/udpgw/badvpn-udpgw" /etc/badvpn/badvpn-udpgw
+        print_success "BadVPN UDPGW compiled."
+      else
+        print_error "BadVPN build failed (cmake/make)."
+      fi
+    else
+      print_error "Could not download BadVPN source from GitHub."
+    fi
+    rm -rf "$tmp"
+  fi
+
+  if [[ -x /etc/badvpn/badvpn-udpgw ]]; then
+    cat >/etc/systemd/system/badvpn.service <<'EOF'
+[Unit]
+Description=BadVPN UDP Gateway (UDPGW)
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/etc/badvpn/badvpn-udpgw --listen-addr 127.0.0.1:7300 --max-clients 1024 --max-connections-for-client 8
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable badvpn --now >/dev/null 2>&1
+    check_service badvpn
+    print_success "BadVPN UDPGW running on 127.0.0.1:7300."
+  fi
+}
+
+if systemctl is-active badvpn &>/dev/null; then
+  print_success "BadVPN UDPGW already running."
+else
+  badvpn_install_logic
+fi
+
 print_info "Obtaining SSL Certificates (Let's Encrypt)..."
 apt-get install -y socat lsof certbot >/dev/null 2>&1
 systemctl stop nginx >/dev/null 2>&1

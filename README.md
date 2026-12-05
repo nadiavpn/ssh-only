@@ -12,6 +12,7 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   WS/TLS rather than through sshd directly. The installer skips any extra port
   that another service already holds, and validates `sshd_config` with
   `sshd -t` before restarting — a bad file is rolled back automatically.
+- **BadVPN UDPGW**: UDP gateway on `127.0.0.1:7300`, compiled from source (`ambrop72/badvpn`, tag 1.999.130, UDPGW-only build). Needed for UDP traffic — games, VoIP and DNS-over-UDP — inside an SSH tunnel. Managed as `badvpn.service`; the installer builds it once and skips the build on later runs.
 - **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
 - **SSL/TLS & Reverse Proxy**: HAProxy SNI routing & Nginx enterprise routing with automatic Let's Encrypt SSL certificates. Falls back to a self-signed certificate if ACME fails, so TLS never blocks the install.
 
