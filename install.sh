@@ -643,6 +643,59 @@ else
   sshws_install_logic
 fi
 
+# --- Wild-HTTP engine (pure-C ssh-ws from risqinf/sshws) ---
+# Accepts any method, path and HTTP version (e.g. 'GET /cdn-cgi/trace HTTP/69')
+# and always answers 200 OK / 101, which is what makes odd payloads and picky
+# ISPs work. amd64 only. The Go engine is kept for instant rollback.
+wildhttp_install_logic() {
+  if [[ "$(uname -m)" != "x86_64" ]]; then
+    print_warn "Wild-HTTP engine is amd64 only; skipping on $(uname -m)."
+    return 0
+  fi
+  if [[ -x /usr/local/bin/ssh-ws ]] && strings /usr/local/bin/ssh-ws 2>/dev/null | grep -q "Pure C"; then
+    print_success "Wild-HTTP engine already installed."
+    return 0
+  fi
+
+  print_info "Installing the wild-HTTP WS engine (pure C)..."
+  apt-get install -y libidn2-0 >/dev/null 2>&1
+
+  local tmp; tmp=$(mktemp)
+  if ! curl -fsSL "https://raw.githubusercontent.com/risqinf/sshws/main/bin/amd64/ssh-ws" -o "$tmp"; then
+    print_warn "Could not download the wild-HTTP engine; keeping the stock one."
+    rm -f "$tmp"; return 0
+  fi
+  if [[ "$(head -c 4 "$tmp" | od -An -c | tr -d ' \n')" != "177ELF" ]]; then
+    print_warn "Downloaded file is not a Linux binary; keeping the stock engine."
+    rm -f "$tmp"; return 0
+  fi
+
+  # Keep the Go engine so we can go back.
+  [[ -x /usr/local/bin/ssh-ws ]] && cp -f /usr/local/bin/ssh-ws /usr/local/bin/ssh-ws.go
+  install -m 0755 "$tmp" /usr/local/bin/ssh-ws
+  rm -f "$tmp"
+
+  systemctl restart ssh-ws >/dev/null 2>&1
+  sleep 2
+  if systemctl is-active --quiet ssh-ws 2>/dev/null; then
+    print_success "Wild-HTTP engine active (any payload -> 200 OK)."
+  else
+    print_warn "Wild engine did not start; restoring the Go engine."
+    if [[ -x /usr/local/bin/ssh-ws.go ]]; then
+      cp -f /usr/local/bin/ssh-ws.go /usr/local/bin/ssh-ws
+      systemctl restart ssh-ws >/dev/null 2>&1
+    fi
+    journalctl -u ssh-ws -n 8 --no-pager 2>/dev/null | sed 's/^/    /'
+  fi
+}
+
+# Allow skipping with SSH_ONLY_WILD=0 (e.g. on a host you do not trust).
+if [[ "${SSH_ONLY_WILD:-1}" == "1" ]]; then
+  wildhttp_install_logic
+else
+  print_info "Wild-HTTP engine skipped (SSH_ONLY_WILD=0)."
+fi
+
 print_info "Checking security module (AppArmor)..."
 if command -v aa-status >/dev/null 2>&1 && aa-status --enabled >/dev/null 2>&1; then
   print_success "AppArmor enabled (nginx/haproxy profiles are not enforced by default)."
@@ -956,7 +1009,9 @@ frontend http_in
     tcp-request content accept if { req.len gt 0 }
     use_backend nginx_http if is_acme
     use_backend nginx_http if is_api
-    default_backend nginx_http
+    # Everything else (WebSocket, wild/odd payloads, blocking ISPs) goes
+    # straight to the WS engine, bypassing nginx's strict HTTP parser.
+    default_backend ssh_ws
 
 frontend tls_in
     bind *:443  ssl crt /etc/haproxy/haproxy.pem alpn http/1.1
@@ -987,11 +1042,15 @@ frontend tls_in
     use_backend nginx_http if is_api
     use_backend nginx_http if sni_our_host
     use_backend nginx_http if is_http
-    default_backend ssh_direct
+    default_backend ssh_ws
 
 backend nginx_http
     mode tcp
     server nginx_node 127.0.0.1:81 send-proxy check
+
+backend ssh_ws
+    mode tcp
+    server ws_node 127.0.0.1:8888 check
 
 backend ssh_direct
     mode tcp

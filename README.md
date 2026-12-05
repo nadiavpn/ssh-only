@@ -161,7 +161,14 @@ The repository `risqinf/sshws` uses a pure-C `ssh-ws` that accepts **any**
 method, path and HTTP version and answers 200 OK / 101. It is glibc x86_64
 (not musl), so it runs on Debian/Ubuntu.
 
-Switch to it from the panel: `menu` -> `5` -> `15` (Mesin WS / Wild HTTP).
+It is installed **automatically by the installer** (amd64 hosts): the Go engine
+is kept as `/usr/local/bin/ssh-ws.go`, and if the C binary fails to start the
+Go engine is restored and the install continues. Skip it with
+`SSH_ONLY_WILD=0 ./install.sh`.
+
+HAProxy now routes WS/wild traffic straight to the engine (`default_backend
+ssh_ws` -> 127.0.0.1:8888), the way that project does, instead of through
+nginx. nginx still serves ACME, the REST API and the landing page.
 
 - option 1 installs the C binary (amd64 only) and keeps the Go one as
   `/usr/local/bin/ssh-ws.go`; if it fails to start, the Go engine is restored
