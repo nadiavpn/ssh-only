@@ -207,9 +207,18 @@ chmod 0755 /usr/local/sbin/ssh-guard
 sed -i 's/#Port 22/Port 22/g' sshd_config
 sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/g' sshd_config
 sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/g' sshd_config
-# serve the same banner on OpenSSH (Dropbear already uses -b /etc/issue.net)
-grep -qE '^Banner[[:space:]]' sshd_config || echo "Banner /etc/issue.net" >>sshd_config
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' sshd_config
+# Banner: only reference /etc/issue.net when the file exists. sshd refuses to
+# start if the Banner file is missing ("Unable to open ... No such file"),
+# so pointing at a file that is written later in the install would break the
+# restart and lock the operator out.
+if [[ -f /etc/issue.net ]]; then
+  grep -qE '^Banner[[:space:]]' sshd_config || echo "Banner /etc/issue.net" >>sshd_config
+else
+  printf '%s\n' '<p>Nadia VPN SSH Only</p>' >/etc/issue.net
+  chmod 0644 /etc/issue.net
+  grep -qE '^Banner[[:space:]]' sshd_config || echo "Banner /etc/issue.net" >>sshd_config
+fi
 
 # Extra SSH ports. Ports 80 and 443 are NOT listed because HAProxy already
 # owns them (SSH over WS/TLS is served there through the proxy).
@@ -232,16 +241,35 @@ done
 # and only roll back when the file itself is at fault.
 mkdir -p /run/sshd 2>/dev/null
 chmod 0755 /run/sshd 2>/dev/null
+# Make sure the banner file exists BEFORE sshd is asked to validate/start.
+[[ -f /etc/issue.net ]] || { printf '%s\n' '<p>Nadia VPN SSH Only</p>' >/etc/issue.net; chmod 0644 /etc/issue.net; }
+
 if command -v sshd >/dev/null 2>&1; then
   sshd_err=$(sshd -t 2>&1)
   if [[ -n "$sshd_err" ]]; then
-    if echo "$sshd_err" | grep -qiE "missing privilege separation|/run/sshd|/var/empty|No such file"; then
+    if echo "$sshd_err" | grep -qiE "missing privilege separation|/run/sshd|/var/empty"; then
+      # Runtime directory only: not caused by our edit, do not undo anything.
       print_warn "sshd -t needs a runtime directory; created it (not a config error)."
     else
       print_error "sshd_config rejected:"
       echo "$sshd_err" | head -n 3 | sed 's/^/    /'
-      print_warn "Restoring the previous sshd_config."
-      [[ -f sshd_config.bak-ssh-only ]] && cp -f sshd_config.bak-ssh-only sshd_config
+      # Targeted repairs for the two most common real causes.
+      if echo "$sshd_err" | grep -qiE "banner|issue.net"; then
+        print_info "Banner file was the problem; removing the Banner directive."
+        sed -i '/^Banner[[:space:]]/d' sshd_config
+      fi
+      if echo "$sshd_err" | grep -qE "AcceptEnv|backslash"; then
+        print_info "Fixing a broken AcceptEnv line (stray backslash)."
+        sed -i '/^AcceptEnv/d' sshd_config
+        echo 'AcceptEnv LANG LC_*' >>sshd_config
+      fi
+      # Re-check, and only roll back when it is still broken.
+      if ! sshd -t >/dev/null 2>&1; then
+        print_warn "Still invalid; restoring the previous sshd_config."
+        [[ -f sshd_config.bak-ssh-only ]] && cp -f sshd_config.bak-ssh-only sshd_config
+      else
+        print_success "Config fixed without a rollback."
+      fi
     fi
   fi
 else
