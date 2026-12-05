@@ -21,7 +21,8 @@ menu_system() {
     ui_opt 9  "SlowDNS (SSH over DNS)"
     ui_opt 10 "Cache / Log Cleaner"
     ui_opt 11 "Update Script"
-    ui_opt 12 "Uninstall Script"
+    ui_opt 12 "Reinstall Script"
+    ui_opt 13 "Uninstall Script"
     ui_rule
     ui_opt 0 "Back to Main Menu"
     ui_foot
@@ -38,7 +39,8 @@ menu_system() {
         9) clear ; menu-slowdns ;;
         10) clear ; clean ;;
         11) clear ; menu-update ;;
-        12) clear ; uninstall ;;
+        12) clear ; menu-reinstall ;;
+        13) clear ; uninstall ;;
         0|x|X) clear ; menu ;;
         *) err "Invalid option."; sleep 1; menu_system ;;
     esac

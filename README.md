@@ -147,8 +147,9 @@ System menu (`5`):
 | 8 | Telegram Setup |
 | 9 | SlowDNS |
 | 10 | Cache / Log Cleaner |
-| 11 | Update Script |
-| 12 | Uninstall Script |
+| 11 | Update Script (scripts only, no reinstall) |
+| 12 | Reinstall Script (re-run the full installer) |
+| 13 | Uninstall Script |
 
 If a VPN client cannot connect, run `menu` -> `5` -> `7` first: that screen shows
 which service is down or which port is not listening.
@@ -206,6 +207,18 @@ Update sources, in order: the local git checkout (if present, via `git pull`),
 otherwise the GitHub tarball. Only the management scripts (`/usr/local/sbin`)
 and libraries (`/usr/local/sbin/lib`) are replaced; accounts, the SQLite
 database, TLS certificates and running services are not modified.
+
+## Reinstalling
+
+`Update Script` replaces only the scripts. Use **Reinstall Script**
+(`menu` -> `5` -> `12`) when you actually want the installer to run again and
+reconfigure the machine: packages, SSH ports, Dropbear, Nginx, HAProxy (SNI),
+certificates, SlowDNS, BadVPN UDPGW, OpenVPN, Telegram and the timers.
+
+The reinstall downloads a fresh package from GitHub and runs `install.sh`, so
+you answer the same prompts (domain, then 1=skip or 2=overwrite). Delete
+nothing on purpose: accounts, `/etc/ssh-only/ssh.db`, SlowDNS keys and the
+backup password are all kept.
 
 ## License
 
