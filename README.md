@@ -44,6 +44,21 @@ chmod +x install.sh
 screen -r install
 ```
 
+### During installation
+
+The installer does **not** ask for any password:
+
+- The **root password is left unchanged**. Changing it over SSH can lock you out,
+  so the script never touches it.
+- The **backup encryption password is generated automatically** into
+  `/etc/ssh-only/backup.pass` (chmod 600). Read it with:
+
+  ```bash
+  cat /etc/ssh-only/backup.pass
+  ```
+
+The only thing it asks for is the domain name used for TLS and routing.
+
 ### Command Usage
 
 After installation, access the management panel anytime by running:

@@ -115,51 +115,25 @@ export DEBIAN_FRONTEND=noninteractive
 
 detect_resources
 
-# Password Root Change
+# Preparation: no interactive passwords.
+# The root password is left as-is on purpose: changing it over SSH can lock
+# you out, and this installer may be running from a phone or panel session.
 print_header
 echo -e "${LIGHT}Preparation: Security Hardening${NC}"
 echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-while true; do
-  read -rsp "Enter new root password: " root_pass
-  echo
-  if [[ -z "$root_pass" ]]; then
-    print_error "Root password cannot be empty."
-    continue
-  fi
-  if [[ ${#root_pass} -lt 8 ]]; then
-    print_warn "Password is shorter than 8 characters. Use a stronger one."
-  fi
-  read -rsp "Confirm new root password: " root_pass2
-  echo
-  [[ "$root_pass" == "$root_pass2" ]] && break
-  print_error "Passwords do not match. Try again."
-done
-echo "root:$root_pass" | chpasswd
-print_success "Root password updated successfully."
-
-# Backup encryption password (stored securely in /etc/ssh-only)
-echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 mkdir -p /etc/ssh-only
 chmod 700 /etc/ssh-only
-while true; do
-  read -rsp "Enter backup encryption password: " backup_pass
-  echo
-  if [[ -z "$backup_pass" ]]; then
-    print_error "Backup password cannot be empty."
-    continue
-  fi
-  if [[ ${#backup_pass} -lt 8 ]]; then
-    print_warn "Backup password is shorter than 8 characters. Use a stronger one."
-  fi
-  read -rsp "Confirm backup encryption password: " backup_pass2
-  echo
-  [[ "$backup_pass" == "$backup_pass2" ]] && break
-  print_error "Passwords do not match. Try again."
-done
-printf '%s' "$backup_pass" >/etc/ssh-only/backup.pass
-chmod 600 /etc/ssh-only/backup.pass
-unset root_pass root_pass2 backup_pass backup_pass2
-print_success "Backup password saved to /etc/ssh-only/backup.pass (chmod 600)."
+
+# Backup encryption password: generated automatically (no prompt).
+if [[ -s /etc/ssh-only/backup.pass ]]; then
+  print_info "Existing backup password kept (/etc/ssh-only/backup.pass)."
+else
+  openssl rand -base64 18 >/etc/ssh-only/backup.pass
+  chmod 600 /etc/ssh-only/backup.pass
+  print_success "Backup password generated automatically (chmod 600)."
+fi
+print_info "View it anytime with: cat /etc/ssh-only/backup.pass"
+sleep 1
 sleep 1
 
 print_info "Updating system repositories..."
