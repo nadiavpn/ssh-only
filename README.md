@@ -216,23 +216,31 @@ ss -tulpn | grep -E ':(80|443|8888)\b'
 
 ## Supported OS
 
-Any apt-based Debian or Ubuntu system. Both are accepted by release family
-(`ID_LIKE`), so every version works without pinning one:
+Focused on these releases:
 
-- Debian: 10 (buster), 11 (bullseye), 12 (bookworm), 13 (trixie), testing, sid
-- Ubuntu: 18.04, 20.04, 22.04, 24.04, 24.10, 25.04, 25.10 and later
-- Derivatives (Linux Mint, Kali, Pop!_OS, ...) are accepted through `ID_LIKE`
+| Debian | Ubuntu |
+|--------|--------|
+| 11 (bullseye) | 20.04 LTS |
+| 12 (bookworm) | 22.04 LTS |
+| 13 (trixie) | 24.04 LTS |
+| | 26.04 LTS |
 
-To force it on a non-Debian system (not recommended):
+Anything else (derivatives, newer point releases) still works with:
 
 ```bash
 SSH_ONLY_ALLOW_OS=1 ./install.sh
 ```
 
-The generated `nginx.conf` avoids version-specific directives (no
-`limit_nofile`, no `worker_cpu_affinity`), and it is validated with `nginx -t`;
-if it fails, the reason is printed and the packaged default is restored so
-nginx can still start.
+Version differences are handled so the same config runs on all of them:
+
+- **OpenVPN**: no `comp-lzo` (removed in OpenVPN 2.7, shipped by Ubuntu 26.04),
+  GCM ciphers only, `data-ciphers` plus legacy `cipher` for older clients
+- **nginx**: no `limit_nofile` (needs 1.19.10+) and no `worker_cpu_affinity`,
+  so the config is accepted by nginx 1.18 (Ubuntu 20.04/22.04) and newer
+- **speedtest**: uses the Ookla repo when it supports the release, otherwise
+  falls back to the distro `speedtest-cli` package
+- **sshd**: validates with `sshd -t` and keeps a known-good copy, so a
+  difference between releases cannot lock you out
 
 ## REST API (ssh-ws)
 

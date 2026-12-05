@@ -93,28 +93,26 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
-# --- OS check: any Debian or Ubuntu release (apt-based) ---
+# --- OS check: supported releases ---
+#   Debian 11 (bullseye), 12 (bookworm), 13 (trixie)
+#   Ubuntu 20.04, 22.04, 24.04, 26.04 (LTS)
 . /etc/os-release 2>/dev/null
-# Allow an override for derivatives (Kali, Linux Mint, Pop!_OS, ...):
+OS_OK=0
+case "${ID:-}" in
+  debian) case "${VERSION_ID:-}" in 11|12|13) OS_OK=1 ;; esac ;;
+  ubuntu) case "${VERSION_ID:-}" in 20.04|22.04|24.04|26.04) OS_OK=1 ;; esac ;;
+esac
+# Escape hatch for anything else (derivatives, newer point releases):
 #   SSH_ONLY_ALLOW_OS=1 ./install.sh
-if [[ "${SSH_ONLY_ALLOW_OS:-0}" == "1" ]]; then
-  OS_OK=1
-elif [[ "${ID:-}" == "debian" || "${ID_LIKE:-}" == *debian* ]]; then
-  OS_OK=1
-elif [[ "${ID:-}" == "ubuntu" || "${ID_LIKE:-}" == *ubuntu* ]]; then
-  OS_OK=1
-else
-  OS_OK=0
-fi
+[[ "${SSH_ONLY_ALLOW_OS:-0}" == "1" ]] && OS_OK=1
 if [[ "$OS_OK" -ne 1 ]]; then
-  echo -e "${RED}Error: this installer needs an apt-based Debian/Ubuntu system.${NC}"
+  echo -e "${RED}Error: supported OS: Debian 11/12/13 or Ubuntu 20.04/22.04/24.04/26.04.${NC}"
   echo -e "${YELLOW}Detected: ${PRETTY_NAME:-unknown}${NC}"
-  echo -e "${YELLOW}To force it on a derivative: SSH_ONLY_ALLOW_OS=1 ./install.sh${NC}"
+  echo -e "${YELLOW}To force it anyway: SSH_ONLY_ALLOW_OS=1 ./install.sh${NC}"
   exit 1
 fi
-# Best effort: note what we detected (all releases are accepted, including
-# Debian 10/11/12/13 and testing/sid, Ubuntu 18.04 through 26.04).
 OS_RELEASE_NOTE="${PRETTY_NAME:-Debian/Ubuntu}"
+print_info "OS: ${OS_RELEASE_NOTE} (supported)"
 export DEBIAN_FRONTEND=noninteractive
 
 detect_resources
@@ -1140,8 +1138,19 @@ systemctl daemon-reload
 systemctl enable --now autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
 
 # Extra utilities
-curl -s https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.deb.sh | bash >/dev/null 2>&1
-apt-get install -y speedtest >/dev/null 2>&1
+# Ookla repo may not carry the newest release yet; fall back to the distro one.
+if ! command -v speedtest >/dev/null 2>&1; then
+  curl -s https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.deb.sh | bash >/dev/null 2>&1
+  apt-get install -y speedtest >/dev/null 2>&1
+fi
+if ! command -v speedtest >/dev/null 2>&1; then
+  apt-get install -y speedtest-cli >/dev/null 2>&1 || true
+fi
+if command -v speedtest >/dev/null 2>&1; then
+  print_success "speedtest available."
+else
+  print_warn "speedtest not installed (repo unavailable for this release)."
+fi
 
 clear
 echo -e "clear ; menu" >/root/.profile
@@ -1250,8 +1259,6 @@ push "dhcp-option DNS 1.1.1.1"
 socket-flags TCP_NODELAY
 push "socket-flags TCP_NODELAY"
 keepalive 10 120
-comp-lzo no
-push "comp-lzo no"
 cipher AES-128-GCM
 data-ciphers AES-128-GCM:AES-256-GCM
 auth SHA256
@@ -1284,7 +1291,6 @@ socket-flags TCP_NODELAY
 cipher AES-128-GCM
 auth SHA256
 auth-user-pass
-comp-lzo no
 verb 3
 <ca>
 $CA_DATA
@@ -1327,7 +1333,6 @@ setenv FRIENDLY_NAME "OpenVPN UDP"
 cipher AES-128-GCM
 auth SHA256
 auth-user-pass
-comp-lzo no
 verb 3
 <ca>
 $CA_DATA
