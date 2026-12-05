@@ -12,7 +12,7 @@ ROWS=(
   "nginx|Nginx (router)|81*"
   "dropbear|Dropbear SSH|109"
   "ssh-ws|SSH WebSocket|8888"
-  "slowdns|SlowDNS (DNSTT)|53 udp"
+  "slowdns|SlowDNS (DNSTT)|53, 5300 udp"
   "badvpn|BadVPN UDPGW|7300"
   "sshd|OpenSSH|22, 3303, 222, 2269, 777, 444, 555, 999, 1000"
   "ssh|OpenSSH (debian unit)|-"

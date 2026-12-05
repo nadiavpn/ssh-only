@@ -16,7 +16,9 @@ SD_KEY="${SD_DIR}/server.key"
 SD_PUB="${SD_DIR}/server.pub"
 SD_CONF="${SD_DIR}/slowdns.conf"
 SD_UNIT="/etc/systemd/system/slowdns.service"
-SD_PORT="53"            # dnstt listens on udp/53 directly (no firewall redirect)
+SD_PORT="53"            # primary: public udp/53 (the NS delegation target)
+SD_PORT2="5300"         # secondary: also listen on udp/5300
+SD_PORTS="${SD_PORT} ${SD_PORT2}"
 SD_FWD="127.0.0.1:109"  # forward to Dropbear
 # Static dnstt builds (net2share mirrors upstream bamsoftware dnstt)
 SD_RELEASE_BASE="https://github.com/net2share/dnstt/releases/download/latest"
@@ -101,6 +103,7 @@ sd_write_conf() {
     echo "NSDOMAIN=${dom}"
     echo "FORWARD=${SD_FWD}"
     echo "PORT=${SD_PORT}"
+    echo "PORT2=${SD_PORT2}"
   } > "$SD_CONF"
   chmod 644 "$SD_CONF"
 }
@@ -118,7 +121,7 @@ StartLimitIntervalSec=0
 Type=simple
 User=root
 EnvironmentFile=/etc/slowdns/slowdns.conf
-ExecStart=/usr/local/bin/dnstt-server -udp :${PORT} -privkey-file /etc/slowdns/server.key ${NSDOMAIN} ${FORWARD}
+ExecStart=/usr/local/bin/dnstt-server -udp :${PORT} -udp :${PORT2} -privkey-file /etc/slowdns/server.key ${NSDOMAIN} ${FORWARD}
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576
@@ -159,7 +162,7 @@ sd_show_client_config() {
   ui_label "INFORMATION FOR YOUR USERS"
   ui_kv "NS / Zone"  "$dom"  "$CYAN"
   ui_kv "Server IP"  "$ip"   "$CYAN"
-  ui_kv "Port"       "53 (udp)" "$CYAN"
+  ui_kv "Port"       "53, 5300 (udp)" "$CYAN"
   ui_kv "Forward"    "$SD_FWD (Dropbear)" "$CYAN"
   ui_rule
   ui_label "PUBLIC KEY"
@@ -237,7 +240,7 @@ sd_install() {
   sleep 1
 
   if sd_service_active; then
-    ok "SlowDNS server is running on udp/${SD_PORT} -> ${SD_FWD}."
+    ok "SlowDNS server is running on udp/${SD_PORT} and udp/${SD_PORT2} -> ${SD_FWD}."
   else
     err "Service failed to start. Recent logs:"
     journalctl -u slowdns -n 15 --no-pager 2>/dev/null
@@ -256,7 +259,7 @@ sd_control() {
     ui_kv "Service" "slowdns" "$([[ "$st" == active ]] && echo "$GREEN" || echo "$RED")"
     ui_kv "Status"  "$st"
     ui_kv "Zone"    "$(sd_domain | sed 's/^$/not set/')"
-    ui_kv "Listen"  "0.0.0.0:${SD_PORT}/udp"
+    ui_kv "Listen"  "0.0.0.0:${SD_PORTS}/udp"
     ui_rule
     ui_opt 1 "Start"
     ui_opt 2 "Stop"
@@ -314,7 +317,7 @@ menu_slowdns() {
     clear
     ui_header "SLOWDNS (SSH OVER DNS) PANEL"
     if sd_installed; then
-      ui_status "Service" "$(svc_badge slowdns)  ${CYAN}udp/${SD_PORT} -> ${SD_FWD}${NC}"
+      ui_status "Service" "$(svc_badge slowdns)  ${CYAN}udp/${SD_PORTS} -> ${SD_FWD}${NC}"
       ui_kv "Zone" "$(sd_domain | sed 's/^$/not set/')" "$CYAN"
     else
       ui_kv "Status" "Not installed" "$RED"

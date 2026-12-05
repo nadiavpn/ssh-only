@@ -20,7 +20,7 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   badvpn's `cmake_minimum_required(2.8)`. Output goes to
   `/var/log/badvpn-build.log`; if both builds fail, the installer prints the
   last lines and continues — only UDPGW stays unavailable.
-- **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
+- **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 and udp/5300 -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
 - **SSL/TLS & Reverse Proxy**: HAProxy SNI routing & Nginx enterprise routing with automatic Let's Encrypt SSL certificates. Falls back to a self-signed certificate if ACME fails, so TLS never blocks the install.
 
   On port 443 HAProxy reads the TLS ClientHello (SNI) and routes:
@@ -119,8 +119,9 @@ Download the client binary for your users via menu -> `7`.
 
 ### Notes
 
-- The server listens on `udp/53` directly. No firewall rule is added by the
-  script; if your provider firewall blocks udp/53, open it there.
+- The server listens on `udp/53` (the NS delegation target) and also on
+  `udp/5300`. No firewall rule is added by the script; if your provider
+  firewall blocks these ports, open them there.
 - Keys live in `/etc/slowdns/` (`server.key`, `server.pub`). Regenerating keys
   invalidates existing client configs.
 

@@ -64,6 +64,7 @@ diag() {
   check_port tcp 8888 "WS direct"
   check_port tcp 8081 "API ssh-ws"
   check_port udp 53 SlowDNS
+  check_port udp 5300 "SlowDNS 5300"
   check_port tcp 7300 "BadVPN UDPGW"
   check_port tcp 1194 OpenVPN
   ui_rule
