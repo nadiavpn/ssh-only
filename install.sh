@@ -787,9 +787,13 @@ map \$http_upgrade \$connection_upgrade {
 server {
     listen 127.0.0.1:81 default_server proxy_protocol;
     server_name ${domain} www.${domain};
+    root /var/www/html/nadia;
+    index index.html;
 
     location /ssh {
-        if (\$http_upgrade != "websocket") { return 444; }
+        # Answer with 400 instead of closing silently, so a plain test gets a
+        # clear reply. VPN clients always send the Upgrade header.
+        if (\$http_upgrade != "websocket") { return 400; }
         proxy_pass http://ssh_ws;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
