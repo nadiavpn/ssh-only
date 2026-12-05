@@ -279,19 +279,50 @@ rm -f sshd_config.bak-ssh-only
 # Port 22 must always exist, whatever else this script does.
 grep -qE '^Port[[:space:]]+22$' sshd_config || echo 'Port 22' >>sshd_config
 
-# Arm the rescue guard (fires once, 2 minutes from now) before touching ssh.
+# Arm the rescue guard (fires 2 minutes from now) BEFORE touching ssh, so it
+# can restore access even if this installer session is killed right after.
 if command -v systemd-run >/dev/null 2>&1; then
   systemd-run --on-active=2min --unit=ssh-guard --collect /usr/local/sbin/ssh-guard >/dev/null 2>&1 || true
+fi
+# Fallback that does not need systemd-run (e.g. inside containers).
+if ! systemctl list-timers ssh-guard.timer >/dev/null 2>&1; then
+  ( sleep 120; /usr/local/sbin/ssh-guard ) >/dev/null 2>&1 &
+  disown 2>/dev/null || true
 fi
 
 cd /root || exit 1
 systemctl daemon-reload
+
+# Never restart ssh on top of a config sshd itself rejects: that is exactly
+# how an operator gets locked out. Validate first, fall back if needed.
+if command -v sshd >/dev/null 2>&1 && ! sshd -t >/dev/null 2>&1; then
+  print_warn "Config still invalid; using the known-good sshd_config before restarting."
+  if [[ -f /etc/ssh/sshd_config.ssh-only.bak ]]; then
+    cp -f /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config
+  elif [[ -f /etc/ssh/sshd_config.dpkg-old ]]; then
+    cp -f /etc/ssh/sshd_config.dpkg-old /etc/ssh/sshd_config
+  fi
+fi
+
 if systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; then
   print_success "SSH active on ports: $(grep -E '^Port ' /etc/ssh/sshd_config | awk '{print $2}' | tr '\n' ' ')"
 else
-  print_error "Could not restart SSH. Last log lines:"
-  journalctl -u ssh -u sshd -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
-  print_warn "Your existing SSH session keeps working; fix before closing it."
+  print_error "Could not restart SSH (config seems invalid). Showing why:"
+  sshd -t 2>&1 | head -n 5 | sed 's/^/    /'
+  print_info "Restoring the known-good config and retrying..."
+  for bak in /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config.dpkg-old; do
+    if [[ -f "$bak" ]]; then
+      cp -f "$bak" /etc/ssh/sshd_config
+      systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
+      break
+    fi
+  done
+  if systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null; then
+    print_success "SSH restored from the known-good config."
+  else
+    print_error "SSH is NOT running. Your current session stays up; do not close it."
+    print_warn "Recovery from the provider console: cp /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config && systemctl restart ssh"
+  fi
 fi
 
 # The privilege separation directory must exist after every boot: without it
