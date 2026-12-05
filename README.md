@@ -238,10 +238,41 @@ Confirmed behaviour on the live host, worth knowing before switching:
 | Pure C (`nadiavpn/sshws`, v1.4.0) | **`101 Switching Protocols` for any request** | WebSocket only |
 
 With the C engine active the landing page and the ACME validation files are no
-longer reachable on port 80, so certificate renewal must use nginx's own port:
+longer reachable on port 80.
+
+**Issuing a certificate.** Let's Encrypt validates the HTTP-01 challenge on
+port 80 only - the port cannot be moved, so `--http-01-port` is no help here.
+Because HAProxy owns port 80 and the nginx fallback does not take effect, the
+installer frees port 80 for a few seconds:
 
 ```bash
-certbot certonly --webroot -w /var/www/html/nadia --http-01-port 81 -d <domain>
+systemctl stop haproxy
+certbot certonly --standalone --preferred-challenges http -d <domain> \
+  --agree-tos --email admin@<domain> --non-interactive
+systemctl start haproxy
+```
+
+That interrupts 80/443 for a few seconds (fine weekly). To avoid any
+interruption, use DNS-01 with the Cloudflare API instead, since this domain
+already runs on Cloudflare nameservers:
+
+```bash
+apt-get install -y python3-certbot-dns-cloudflare
+printf 'dns_cloudflare_api_token = <TOKEN>\n' > /etc/letsencrypt/cf.ini
+chmod 600 /etc/letsencrypt/cf.ini
+certbot certonly --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cf.ini \
+  -d <domain> --agree-tos --email admin@<domain> --non-interactive
+```
+
+The token is created in the Cloudflare dashboard (My Profile -> API Tokens,
+"Edit zone DNS" for the domain) and never has to touch the server otherwise.
+After either method, copy the result into place and restart HAProxy:
+
+```bash
+cp /etc/letsencrypt/live/<domain>/fullchain.pem /etc/ssh-only/xray.crt
+cp /etc/letsencrypt/live/<domain>/privkey.pem   /etc/ssh-only/xray.key
+cat /etc/ssh-only/xray.crt /etc/ssh-only/xray.key > /etc/haproxy/haproxy.pem
+systemctl restart haproxy
 ```
 
 The nginx fallback in the HAProxy `http_in` frontend (`use_backend nginx_http

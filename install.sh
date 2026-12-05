@@ -1088,24 +1088,47 @@ fi
 print_info "Obtaining SSL Certificates (Let's Encrypt)..."
 apt-get install -y socat lsof certbot >/dev/null 2>&1
 
-# Get the certificate through the running web server (webroot), NOT with
-# "--standalone": standalone wants port 80 for itself, and on this host
-# HAProxy owns 80 while nginx serves behind it. Stopping nginx does not free
-# 80, so standalone failed every time and the install silently fell back to a
-# self-signed certificate. /var/www/html/nadia is served by nginx and reached
-# through HAProxy's is_acme rule.
+# Certificate issuance. Two facts drive this block, both verified:
+#  1. Let's Encrypt's HTTP-01 challenge is ALWAYS validated on port 80 (or 443
+#     after a redirect). The challenge port cannot be moved, so certbot's
+#     --http-01-port does not help here.
+#  2. On this stack port 80 is owned by HAProxy, and the nginx fallback in its
+#     http_in frontend does not take effect (tested: port 80 always reaches the
+#     WS engine). nginx therefore never sees the challenge.
+# So the only reliable HTTP-01 path is to free port 80 briefly: stop HAProxy,
+# let certbot answer the challenge itself (--standalone), then put HAProxy back.
+# That briefly interrupts 80/443; for a weekly renewal that is a normal trade.
+# A DNS-01 setup with the Cloudflare API avoids the interruption entirely and
+# is documented in the README (needs a CF token that only the operator has).
 mkdir -p /var/www/html/nadia/.well-known/acme-challenge
 LE_EMAIL="admin@${domain}"
 LE_OK=0
-if certbot certonly --webroot -w /var/www/html/nadia \
-     --preferred-challenges http --agree-tos --email "$LE_EMAIL" \
-     -d "$domain" --non-interactive --keep-until-expiring >/var/log/ssh-only-certbot.log 2>&1; then
+certbot_standalone() {
+  local extra="$1"
+  certbot certonly --standalone --preferred-challenges http \
+    --agree-tos --email "$LE_EMAIL" -d "$domain" $extra \
+    --non-interactive --keep-until-expiring >>/var/log/ssh-only-certbot.log 2>&1
+}
+
+# Was HAProxy running before? Only stop what is actually holding port 80.
+HAPROXY_WAS_ACTIVE=0
+systemctl is-active --quiet haproxy 2>/dev/null && HAPROXY_WAS_ACTIVE=1
+if (( HAPROXY_WAS_ACTIVE == 1 )); then
+  print_info "Freeing port 80 for the ACME challenge (HAProxy stops for a few seconds)..."
+  systemctl stop haproxy
+fi
+if certbot_standalone "" || certbot_standalone "-d www.${domain}"; then
   LE_OK=1
-elif certbot certonly --webroot -w /var/www/html/nadia \
-     --preferred-challenges http --agree-tos --email "$LE_EMAIL" \
-     -d "$domain" -d "www.${domain}" --non-interactive --keep-until-expiring \
-     >>/var/log/ssh-only-certbot.log 2>&1; then
-  LE_OK=1
+fi
+if (( HAPROXY_WAS_ACTIVE == 1 )); then
+  systemctl start haproxy
+  sleep 2
+  if ss -tlnH 2>/dev/null | grep -qE '[:.]443([[:space:]]|$)'; then
+    print_success "HAProxy back on 80/443."
+  else
+    print_error "HAProxy did not come back on 443."
+    print_warn "Check: systemctl status haproxy --no-pager -l"
+  fi
 fi
 if [[ "$LE_OK" -eq 1 ]]; then
   print_success "Let's Encrypt certificate obtained."
@@ -1360,12 +1383,14 @@ frontend http_in
     # connection, and haproxy also warns that a tcp-request rule seen after a
     # use_backend rule is still processed first. Either way the rules below
     # never win, so port 80 always lands on default_backend (the WS engine).
-    # Consequence: /.well-known/acme-challenge/ is answered by the WS engine
-    # with an empty 200, NOT by nginx, so a webroot certificate renewal must go
-    # through nginx's own port 81:
-    #   certbot certonly --webroot -w /var/www/html/nadia \
-    #     --http-01-port 81 -d <domain>
-    # (the first issue works with nginx stopped and certbot --standalone).
+    # Consequence: /.well-known/acme-challenge/ is answered by the WS engine,
+    # NOT by nginx. Let's Encrypt validates HTTP-01 on port 80 only (the port
+    # cannot be moved), so issuance has to free port 80 for a few seconds:
+    #   systemctl stop haproxy
+    #   certbot certonly --standalone -d <domain>
+    #   systemctl start haproxy
+    # That is what the installer does. A Cloudflare DNS-01 setup avoids the
+    # interruption and is documented in the README.
     # Left as is on purpose: rewriting this routing is a change in what clients
     # reach, so it needs a live test of WS/HTTP/TLS rather than a blind edit.
     tcp-request content accept if { req.len gt 0 }
