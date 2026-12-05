@@ -174,7 +174,32 @@ print_success "DNS configured (static /etc/resolv.conf)."
 
 print_info "Configuring SSH Access..."
 cd /etc/ssh || exit 1
+
+# Keep the FIRST known-good config forever. On a reinstall this file is not
+# overwritten, so there is always a working sshd_config to fall back to.
+[[ -f /etc/ssh/sshd_config.ssh-only.bak ]] || cp -f sshd_config /etc/ssh/sshd_config.ssh-only.bak 2>/dev/null
 cp -f sshd_config "sshd_config.bak-ssh-only" 2>/dev/null
+
+# Rescue guard: if ssh is not running a couple of minutes after we restart
+# it, restore the known-good config and start it again. This is the safety
+# net for the case "installer finished but the VPS is unreachable".
+cat >/usr/local/sbin/ssh-guard <<'GUARD'
+#!/usr/bin/env bash
+if systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null; then
+  exit 0
+fi
+for bak in /etc/ssh/sshd_config.ssh-only.bak /etc/ssh/sshd_config.dpkg-old /etc/ssh/sshd_config.orig /etc/ssh/sshd_config.bak-ssh-only; do
+  if [[ -f "$bak" ]]; then
+    cp -f "$bak" /etc/ssh/sshd_config
+    systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
+    logger -t ssh-guard "sshd was down; restored $bak"
+    exit 0
+  fi
+done
+grep -qE '^Port[[:space:]]+22$' /etc/ssh/sshd_config 2>/dev/null || echo 'Port 22' >>/etc/ssh/sshd_config
+systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
+GUARD
+chmod 0755 /usr/local/sbin/ssh-guard
 sed -i 's/#Port 22/Port 22/g' sshd_config
 sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/g' sshd_config
 sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/g' sshd_config
@@ -219,6 +244,14 @@ else
   print_warn "sshd binary not found; skipping the config check."
 fi
 rm -f sshd_config.bak-ssh-only
+# Port 22 must always exist, whatever else this script does.
+grep -qE '^Port[[:space:]]+22$' sshd_config || echo 'Port 22' >>sshd_config
+
+# Arm the rescue guard (fires once, 2 minutes from now) before touching ssh.
+if command -v systemd-run >/dev/null 2>&1; then
+  systemd-run --on-active=2min --unit=ssh-guard --collect /usr/local/sbin/ssh-guard >/dev/null 2>&1 || true
+fi
+
 cd /root || exit 1
 systemctl daemon-reload
 if systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; then
