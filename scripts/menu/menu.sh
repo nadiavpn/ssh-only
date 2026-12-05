@@ -138,6 +138,7 @@ resshws=$(ssh_stack_badge)
 resngx=$(svc_badge nginx)
 reshap=$(svc_badge haproxy)
 resovpn=$(svc_badge openvpn-server@server-tcp-1194)
+ressd=$(svc_badge slowdns)
 
 DOMAIN=$(cat "$AS_DOMAIN_FILE" 2>/dev/null || echo "Not Set")
 up=$(uptime -p | sed 's/up //')
@@ -163,6 +164,7 @@ ui_status "SSH + WS"  "$resshws"
 ui_status "Nginx"     "$resngx"
 ui_status "HAProxy"   "$reshap"
 ui_status "OpenVPN"   "$resovpn"
+ui_status "SlowDNS"   "$ressd"
 ui_rule
 ui_label "ACCOUNT PANELS"
 ui_opt 1 "SSH / OpenVPN Panel"
@@ -175,6 +177,7 @@ ui_opt 5 "System Menu"
 ui_opt 6 "Backup / Restore"
 ui_opt 7 "Dropbear Manager"
 ui_opt 8 "Domain & Certificate"
+ui_opt 9 "SlowDNS (SSH over DNS)"
 ui_opt x "Exit"
 ui_foot
 
@@ -188,6 +191,7 @@ case $mm in
 6) clear ; run_cc ; menu-backup ;;
 7) clear ; run_cc ; menu-dropbear ;;
 8) clear ; run_cc ; menu-host ;;
+9) clear ; run_cc ; menu-slowdns ;;
 x|X) clear ; exit 0 ;;
 00) clear ; run_cc ; nano /etc/issue.net ;;
 *) echo "Invalid option, please try again." ; sleep 1 ; menu ;;

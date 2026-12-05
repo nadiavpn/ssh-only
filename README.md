@@ -1,11 +1,12 @@
 # SSH-Only VPN & Tunneling AutoScript
 
-Enterprise-grade SSH management system for Rocky Linux 9, RHEL, and CentOS. Designed as a 1:1 dedicated SSH-only edition of `autoscript`.
+Enterprise-grade SSH management system for Rocky Linux 9, RHEL, and CentOS.
 
 ## Features
 
 - **SSH Stack**: OpenSSH (22, 3303), Dropbear SSH (109), GO-TUNNEL PRO SSH-WebSocket (80, 443, 8888), BadVPN UDPGW (7300), OpenVPN TCP (1194).
-- **SSL/TLS & Reverse Proxy**: HAProxy SNI multiplexing & Nginx enterprise routing with automatic Let's Encrypt SSL certificates.
+- **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
+- **SSL/TLS & Reverse Proxy**: HAProxy SNI multiplexing & Nginx enterprise routing with automatic Let's Encrypt SSL certificates. Falls back to a self-signed certificate if ACME fails, so TLS never blocks the install.
 - **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass.
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
 - **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`), auto-expire daemon (`auto-expire`).
@@ -27,7 +28,7 @@ screen -S install ./install.sh
 
 ### Manual Install
 
-Simply upload the `ssh-only` folder to your VPS, enter the directory, and run:
+Upload the `ssh-only` folder to your VPS, enter the directory, and run:
 
 ```bash
 chmod +x install.sh
@@ -39,15 +40,6 @@ chmod +x install.sh
 screen -r install
 ```
 
-
-### Uninstall
-```bash
-git clone https://github.com/nadiavpn/ssh-only
-cd ssh-only
-chmod +x install.sh
-screen -S install ./install.sh
-```
-
 ### Command Usage
 
 After installation, access the management panel anytime by running:
@@ -55,6 +47,45 @@ After installation, access the management panel anytime by running:
 ```bash
 menu
 ```
+
+## SlowDNS (SSH over DNS)
+
+SlowDNS lets users connect over UDP port 53 using DNSTT, useful when only DNS
+traffic is allowed. The server is DNSTT (`dnstt-server`), forwarding the tunnel
+to Dropbear on `127.0.0.1:109`.
+
+### Setup
+
+1. Open the panel: `menu` -> `9` (SlowDNS) -> `1` (Install / Repair).
+2. Set the NS zone, e.g. a subdomain you control such as `sd.example.com`
+   (menu -> `2`).
+3. Point DNS at this server (at your domain provider):
+
+   | Type | Name                | Value                          |
+   |------|---------------------|--------------------------------|
+   | A    | `ns-slow.example.com` | your VPS IP                  |
+   | NS   | `sd.example.com`    | `ns-slow.example.com`          |
+
+   NS changes may take up to a few hours to propagate.
+
+### Client config
+
+Menu -> `3` (Show Client Config) prints the public key and the exact commands.
+Users run:
+
+```bash
+dnstt-client -udp <SERVER_IP>:53 -pubkey <PUBLIC_KEY> sd.example.com 127.0.0.1:2222
+ssh <username>@127.0.0.1 -p 2222
+```
+
+Download the client binary for your users via menu -> `7`.
+
+### Notes
+
+- The server listens on `udp/5300`; a firewall NAT redirect sends public
+  `udp/53` to it. Port 53 stays free for the system resolver.
+- Keys live in `/etc/slowdns/` (`server.key`, `server.pub`). Regenerating keys
+  invalidates existing client configs.
 
 ## Supported OS
 

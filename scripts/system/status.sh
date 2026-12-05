@@ -12,6 +12,7 @@ ROWS=(
   "nginx|Nginx (router)|81*"
   "dropbear|Dropbear SSH|109"
   "ssh-ws|SSH WebSocket|8888"
+  "slowdns|SlowDNS (DNSTT)|53/5300 udp"
   "sshd|OpenSSH|22, 3303"
   "openvpn-server@server-tcp-1194|OpenVPN TCP|1194"
   "vnstat|vnStat (bandwidth)|-"

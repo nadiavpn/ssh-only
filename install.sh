@@ -156,9 +156,24 @@ systemctl restart vnstat >/dev/null 2>&1
 print_success "Core packages installed."
 
 print_info "Optimizing DNS resolution..."
-echo "nameserver 8.8.8.8" >/etc/resolv.conf
-echo "nameserver 1.1.1.1" >>/etc/resolv.conf
-print_success "DNS configured."
+# Lock resolv.conf so NetworkManager / dhclient do not overwrite it on reboot.
+if command -v nmcli >/dev/null 2>&1; then
+  for c in $(nmcli -t -f NAME connection show 2>/dev/null); do
+    nmcli connection modify "$c" ipv4.dns "8.8.8.8,1.1.1.1" ipv4.ignore-auto-dns yes ipv4.dns-priority -1 >/dev/null 2>&1
+  done
+fi
+mkdir -p /etc/NetworkManager/conf.d 2>/dev/null
+if [ -d /etc/NetworkManager/conf.d ]; then
+  printf '[main]\ndns=none\n' >/etc/NetworkManager/conf.d/90-dns-none.conf
+  systemctl restart NetworkManager >/dev/null 2>&1
+fi
+if [ -w /etc/resolv.conf ] || [ ! -L /etc/resolv.conf ]; then
+  printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' >/etc/resolv.conf
+fi
+systemctl disable --now systemd-resolved >/dev/null 2>&1
+OUTIFACE=$(ip -4 route ls 2>/dev/null | grep default | grep -Po '(?<=dev )(\S+)' | head -1)
+[[ -n "$OUTIFACE" ]] && echo "$OUTIFACE" >/etc/ssh-only/iface 2>/dev/null
+print_success "DNS configured (locked against NetworkManager override here)."
 
 print_info "Configuring SSH Access..."
 cd /etc/ssh
@@ -295,7 +310,8 @@ firewall-cmd --reload >/dev/null 2>&1
 print_success "Firewall locked down (allowlist only)."
 
 print_info "Applying network tuning for ${TIER} tier (${RAM_MB} MB RAM, ${CPU_CORES} CPU)..."
-cat >/etc/sysctl.conf <<EOF
+# Use a dedicated drop-in: survives unrelated packages that rewrite /etc/sysctl.conf.
+cat >/etc/sysctl.d/99-ssh-only.conf <<EOF
 net.ipv4.ip_forward = 1
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
@@ -310,7 +326,7 @@ net.ipv4.tcp_low_latency = 1
 net.ipv4.tcp_max_syn_backlog = 8192
 fs.file-max = ${FILE_MAX}
 EOF
-sysctl -p >/dev/null 2>&1
+sysctl --system >/dev/null 2>&1
 print_success "Network stack optimized."
 
 print_header
@@ -473,18 +489,22 @@ fi
 print_info "Obtaining SSL Certificates (Let's Encrypt)..."
 dnf install socat lsof certbot -y >/dev/null 2>&1
 systemctl stop httpd nginx >/dev/null 2>&1
-certbot certonly --standalone --preferred-challenges http --agree-tos --email www@${domain} -d $domain --non-interactive
+certbot certonly --standalone --preferred-challenges http --agree-tos --email admin@${domain} -d $domain --non-interactive --keep-until-expiring || true
 
 if [[ -f /etc/letsencrypt/live/$domain/fullchain.pem && -f /etc/letsencrypt/live/$domain/privkey.pem ]]; then
   cp /etc/letsencrypt/live/$domain/fullchain.pem /etc/ssh-only/xray.crt
   cp /etc/letsencrypt/live/$domain/privkey.pem /etc/ssh-only/xray.key
   chmod 644 /etc/ssh-only/xray.crt
   chmod 600 /etc/ssh-only/xray.key
-  print_success "Certificates issued."
+  print_success "Let's Encrypt certificates issued."
 else
-  print_error "Certificate issuance failed for ${domain}."
-  print_warn "Aborting installation. Re-run after fixing DNS/port 80."
-  exit 1
+  print_warn "Let's Encrypt failed for ${domain} (DNS/port 80 not ready?)."
+  print_info "Generating a self-signed certificate instead so TLS keeps working..."
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650     -keyout /etc/ssh-only/xray.key -out /etc/ssh-only/xray.crt     -subj "/C=ID/ST=Jakarta/L=Jakarta/O=ssh-only/CN=${domain}" >/dev/null 2>&1
+  chmod 644 /etc/ssh-only/xray.crt
+  chmod 600 /etc/ssh-only/xray.key
+  print_success "Self-signed certificate created."
+  print_info "Re-run 'menu > 8 > 2' (Domain & Certificate > Renew) later for a real one."
 fi
 
 nginx_install_logic() {
@@ -791,7 +811,7 @@ swap_install_logic() {
 
     if ((RAM_MB <= 1280)); then SWAPPINESS=60; else SWAPPINESS=15; fi
     sysctl -w vm.swappiness=${SWAPPINESS} >/dev/null 2>&1
-    echo "vm.swappiness=${SWAPPINESS}" >>/etc/sysctl.conf
+    echo "vm.swappiness=${SWAPPINESS}" >>/etc/sysctl.d/99-ssh-only.conf
 
     echo -e "\e[32m[OK]\e[0m ${SWAP_SIZE_GB}GB swap active (swappiness=${SWAPPINESS})."
   fi
@@ -900,8 +920,8 @@ $TA_DATA
 EOF
 
   echo 1 >/proc/sys/net/ipv4/ip_forward
-  sed -i 's/#net.ipv4.ip_forward=1/net.ipv4.ip_forward=1/g' /etc/sysctl.conf
-  sysctl -p >/dev/null 2>&1
+  sed -i 's/#net.ipv4.ip_forward=1/net.ipv4.ip_forward=1/g' /etc/sysctl.d/99-ssh-only.conf 2>/dev/null
+  sysctl --system >/dev/null 2>&1
   firewall-cmd --zone=public --add-port=1194/tcp --permanent >/dev/null 2>&1
   firewall-cmd --add-masquerade --permanent >/dev/null 2>&1
   firewall-cmd --reload >/dev/null 2>&1

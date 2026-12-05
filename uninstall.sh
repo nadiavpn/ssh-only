@@ -24,7 +24,7 @@ fi
 
 echo "[1/8] Stopping and disabling services..."
 SERVICES=(
-    haproxy nginx dropbear ssh-ws
+    haproxy nginx dropbear ssh-ws slowdns
     autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer
     openvpn-server@server-tcp-1194
 )
@@ -35,6 +35,7 @@ done
 
 echo "[2/8] Removing systemd unit files..."
 rm -f /etc/systemd/system/ssh-ws.service
+rm -f /etc/systemd/system/slowdns.service
 rm -f /etc/systemd/system/dropbear.service
 rm -f /etc/systemd/system/autoexpire.timer   /etc/systemd/system/autoexpire.service
 rm -f /etc/systemd/system/limit-ip-ssh.timer /etc/systemd/system/limit-ip-ssh.service
@@ -44,6 +45,8 @@ systemctl daemon-reload
 
 echo "[3/8] Removing binaries and runtime files..."
 rm -f /usr/local/bin/ssh-ws
+rm -f /usr/local/bin/dnstt-server /usr/local/bin/dnstt-client
+rm -rf /etc/slowdns
 rm -f /var/log/ssh-ws.log
 rm -f /etc/rsyslog.d/00-ssh-only-secure.conf
 systemctl restart rsyslog 2>/dev/null
@@ -52,7 +55,7 @@ echo "[4/8] Removing management scripts and libraries..."
 rm -rf /usr/local/sbin/lib
 for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     add-ssh trial-ssh delete-ssh renew-ssh recovery-ssh cek-ssh config-ssh list-ssh limit-ip-ssh \
-    add-bulk xp-ssh backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
+    add-bulk xp-ssh menu-slowdns backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
     rm -f "/usr/local/sbin/$cmd"
 done
 
@@ -110,6 +113,9 @@ done
 for p in 7300/udp; do
     firewall-cmd --permanent --zone=public --remove-port="$p" >/dev/null 2>&1
 done
+firewall-cmd --permanent --direct --remove-rule ipv4 nat PREROUTING 0 -p udp --dport 53 -j REDIRECT --to-ports 5300 >/dev/null 2>&1
+firewall-cmd --permanent --remove-port=53/udp >/dev/null 2>&1
+firewall-cmd --permanent --remove-port=5300/udp >/dev/null 2>&1
 firewall-cmd --permanent --remove-masquerade >/dev/null 2>&1
 firewall-cmd --reload >/dev/null 2>&1
 

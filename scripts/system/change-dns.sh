@@ -5,6 +5,7 @@
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/risqinf/ssh-only
 # ========================================================
+[[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 G='\033[0;32m'
 NC='\e[0m'
 
@@ -41,7 +42,10 @@ mdns() {
         echo "nameserver $dns2" > /etc/resolv.conf
         chattr +i /etc/resolv.conf 2>/dev/null
         echo "$dns2" > /root/.dns
-        echo -e "${G}DNS $dns2 applied (permanent/locked).${NC}"
+        if [[ -x /usr/bin/resolvconf || -x /usr/sbin/resolvconf ]]; then
+        printf 'nameserver %s\n' "$dns2" | resolvconf -a "ssh-only-$dns2" -m 0 -x 2>/dev/null || echo "nameserver $dns2" > /etc/resolv.conf
+    fi
+    echo -e "${G}DNS $dns2 applied (permanent/locked).${NC}"
         sleep 1; mdns
         ;;
     3)
