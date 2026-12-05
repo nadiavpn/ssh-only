@@ -191,12 +191,18 @@ systemctl restart vnstat >/dev/null 2>&1
 
 # The rest of the installer assumes these exist. Report the missing ones now
 # instead of failing later with a confusing message deep inside a step.
+# Each entry is "package:command": the package name and the binary it provides
+# are not always the same (iproute2 gives "ip", net-tools gives "netstat"), so
+# testing the package name directly would fail on a healthy system.
 MISSING_PKGS=""
-for pkg in wget curl openssl sqlite3 python3 iproute2 jq; do
-  command -v "$pkg" >/dev/null 2>&1 || MISSING_PKGS="${MISSING_PKGS} ${pkg}"
+for pair in wget:wget curl:curl openssl:openssl sqlite3:sqlite3 python3:python3 \
+            iproute2:ip jq:jq; do
+  pkg="${pair%%:*}"
+  cmd="${pair##*:}"
+  command -v "$cmd" >/dev/null 2>&1 || MISSING_PKGS="${MISSING_PKGS} ${pkg}"
 done
 if [[ -n "$MISSING_PKGS" ]]; then
-  print_error "Essential command(s) still missing:${MISSING_PKGS}"
+  print_error "Essential package(s) still missing:${MISSING_PKGS}"
   print_info "Run 'apt-get update && apt-get install -y${MISSING_PKGS}' and start again."
   exit 1
 fi
