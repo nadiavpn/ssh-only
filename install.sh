@@ -719,15 +719,30 @@ echo -e "$domain" >/etc/ssh-only/domain
 print_success "Domain set to: $domain"
 sleep 1
 
-# Install Dropbear 2019
+# Install Dropbear 2019.78 (the version this project pins; do not change it,
+# it is the build the VPN apps were tested against).
+DROPBEAR_VERSION="2019.78"
+dropbear_installed_version() {
+  [[ -x /usr/sbin/dropbear ]] || { echo ""; return; }
+  /usr/sbin/dropbear -V 2>&1 | head -1 | grep -oE '[0-9]{4}\.[0-9]+' | head -1
+}
+
 dropbear_install_logic() {
-  print_info "Compiling Dropbear 2019.78 for Debian 13..."
+  print_info "Compiling Dropbear ${DROPBEAR_VERSION} for Debian 13..."
   apt-get install -y build-essential zlib1g-dev wget bzip2 >/dev/null 2>&1
   cd /usr/local/src || exit 1
-  wget -q --no-check-certificate https://matt.ucc.asn.au/dropbear/releases/dropbear-2019.78.tar.bz2 ||
-    wget -q --no-check-certificate https://dropbear.nl/mirror/releases/dropbear-2019.78.tar.bz2
-  tar xjf dropbear-2019.78.tar.bz2 >/dev/null 2>&1
-  cd dropbear-2019.78 || exit 1
+  if ! wget -q --no-check-certificate "https://matt.ucc.asn.au/dropbear/releases/dropbear-${DROPBEAR_VERSION}.tar.bz2" &&
+     ! wget -q --no-check-certificate "https://dropbear.nl/mirror/releases/dropbear-${DROPBEAR_VERSION}.tar.bz2"; then
+    print_error "Could not download Dropbear ${DROPBEAR_VERSION}."
+    print_warn "The running Dropbear was left untouched."
+    return 1
+  fi
+  if ! tar xjf "dropbear-${DROPBEAR_VERSION}.tar.bz2" >/dev/null 2>&1; then
+    print_error "Could not unpack the Dropbear source archive."
+    rm -f "dropbear-${DROPBEAR_VERSION}.tar.bz2"
+    return 1
+  fi
+  cd "dropbear-${DROPBEAR_VERSION}" || exit 1
   ./configure --prefix=/usr --sysconfdir=/etc/dropbear >/dev/null 2>&1
   make -j"$(nproc)" >/dev/null 2>&1
   make install >/dev/null 2>&1
@@ -780,15 +795,33 @@ ISSUE_EOF
   systemctl enable dropbear --now >/dev/null 2>&1
   ensure_enabled dropbear
   check_service dropbear
-  print_success "Dropbear installed and running on ports 90, 109 and 143."
+  # Report the version that actually runs. The binary lives in /usr/sbin, so a
+  # distro package (2018.76 on Debian 13) can shadow the freshly built one and
+  # the install would otherwise look fine while running the wrong build.
+  local got; got="$(dropbear_installed_version)"
+  if [[ "$got" == "$DROPBEAR_VERSION" ]]; then
+    print_success "Dropbear ${got} running on ports 90, 109 and 143."
+  else
+    print_warn "Dropbear ${got:-tidak diketahui} is running, expected ${DROPBEAR_VERSION}."
+    print_info "Check: /usr/sbin/dropbear -V   and   which -a dropbear"
+    print_info "Rebuild it from the menu: System -> 4 (Dropbear Version)."
+  fi
 }
 
 print_header
 echo -e "${LIGHT}Step 3: Component Installation${NC}"
 echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 
-if systemctl is-active dropbear &>/dev/null; then
-  print_success "Dropbear is already running."
+# "already running" is not good enough: the version has to be the pinned one,
+# otherwise a distro build keeps running forever because the step is skipped.
+DB_WANT="${DROPBEAR_VERSION}"
+DB_HAVE="$(dropbear_installed_version)"
+if systemctl is-active dropbear &>/dev/null && [[ "$DB_HAVE" == "$DB_WANT" ]]; then
+  print_success "Dropbear ${DB_HAVE} is already running (target version)."
+elif systemctl is-active dropbear &>/dev/null; then
+  print_warn "Dropbear ${DB_HAVE:-?} is running but this project pins ${DB_WANT}; rebuilding."
+  print_info "The service keeps serving during the build; only the binary is replaced."
+  dropbear_install_logic
 else
   dropbear_install_logic
 fi
