@@ -56,6 +56,11 @@ acc_ssh_renew() {
   return 0
 }
 
+# ---- SLOWDNS HELPERS ----
+# Read the public key / NS zone written by the SlowDNS module (if installed).
+sd_pubkey()   { cat /etc/slowdns/server.pub 2>/dev/null; }
+sd_nsdomain() { grep -E '^NSDOMAIN=' /etc/slowdns/slowdns.conf 2>/dev/null | cut -d= -f2-; }
+
 # ---- DISPLAY HELPERS ----
 ssh_print_cli() {
   local user="$1" pass="$2" ip_disp="$3" exp_disp="$4" title="${5:-SSH ACCOUNT}"
@@ -81,6 +86,17 @@ ssh_print_cli() {
   echo -e " ${GREEN}GET /ssh HTTP/1.1[crlf]Host: ${d}[crlf]Upgrade: websocket[crlf][crlf]${NC}"
   ui_rule
   ui_kv "OVPN TCP"    "https://${d}/risqinf/openvpn/tcp.ovpn"
+  local npk; npk=$(sd_pubkey)
+  if [[ -n "$npk" ]]; then
+    local ns; ns=$(sd_nsdomain)
+    ui_rule
+    ui_kv "SlowDNS"     "SSH over DNS (udp 53)"
+    ui_kv "NS Zone"     "${ns:-not set}" "$CYAN"
+    echo -e " ${WHITE}SlowDNS Public Key :${NC}"
+    echo -e " ${GREEN}${npk}${NC}"
+    echo -e " ${WHITE}SlowDNS Client :${NC}"
+    echo -e " ${GREEN}dnstt-client -udp ${sip}:53 -pubkey ${npk} ${ns} 127.0.0.1:2222${NC}"
+  fi
   ui_foot
 }
 
@@ -113,4 +129,17 @@ ssh_tg_text() {
 <b>OVPN TCP :</b> <code>https://${d}/risqinf/openvpn/tcp.ovpn</code>
 <b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
 EOF
+  # SlowDNS block is appended only when the module has been installed.
+  local npk; npk=$(sd_pubkey)
+  if [[ -n "$npk" ]]; then
+    local ns; ns=$(sd_nsdomain)
+    cat <<EOF
+<b>⊹ SLOWDNS (SSH over DNS) ⊹</b>
+<b>NS Zone    :</b> <code>${ns:-not set}</code>
+<b>Public Key :</b> <code>${npk}</code>
+<b>Client     :</b>
+<code>dnstt-client -udp ${sip}:53 -pubkey ${npk} ${ns} 127.0.0.1:2222</code>
+<b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
+EOF
+  fi
 }
