@@ -288,40 +288,12 @@ else
   print_error "Database library missing; menu may not function."
 fi
 
-print_info "Configuring firewall (firewall filtering disabled)..."
-# The input filter is intentionally NOT enabled: a strict allowlist with
-# 'policy drop' can lock you out of your own VPS (SSH, panel, custom ports).
-# Only the NAT rules are built, because SlowDNS and OpenVPN need them:
-#   udp/53 -> 5300 (DNSTT) and masquerade for the VPN tunnel.
-apt-get install -y nftables >/dev/null 2>&1
-if command -v ufw >/dev/null 2>&1; then ufw --force disable >/dev/null 2>&1 || true; fi
-
-mkdir -p /etc/nftables.d
-cat >/etc/nftables.d/ssh-only-nat.nft <<'NFT'
-table ip ssh_only_nat {
-  chain prerouting {
-    type nat hook prerouting priority dstnat; policy accept;
-    udp dport 53 redirect to :5300
-  }
-  chain postrouting {
-    type nat hook postrouting priority srcnat; policy accept;
-    oifname != "lo" masquerade
-  }
-}
-NFT
-
-cat >/etc/nftables.conf <<'NFT'
-#!/usr/sbin/nft -f
-flush ruleset
-# No input filter on purpose: nothing here blocks incoming traffic.
-include "/etc/nftables.d/ssh-only-nat.nft"
-NFT
-
-rm -f /etc/nftables.d/ssh-only-filter.nft 2>/dev/null
-nft delete table inet ssh_only 2>/dev/null   # drop a filter from earlier versions
-systemctl disable --now nftables >/dev/null 2>&1
-nft -f /etc/nftables.conf >/dev/null 2>&1
-print_success "Firewall filtering disabled (NAT rules for SlowDNS/OpenVPN kept)."
+# --- Firewall: intentionally NOT touched ---
+# Earlier versions wrote an nftables input filter here (policy drop) and even
+# overwrote /etc/nftables.conf. That can lock you out of your own VPS, so this
+# installer now leaves the firewall exactly as the provider set it up.
+# SlowDNS binds udp/53 directly and needs no redirect rule.
+print_info "Firewall left untouched (no rules are added or removed)."
 
 print_info "Applying network tuning for ${TIER} tier (${RAM_MB} MB RAM, ${CPU_CORES} CPU)..."
 # Use a dedicated drop-in: survives unrelated packages that rewrite /etc/sysctl.conf.
@@ -957,7 +929,8 @@ EOF
   echo 1 >/proc/sys/net/ipv4/ip_forward
   sed -i 's/#net.ipv4.ip_forward=1/net.ipv4.ip_forward=1/g' /etc/sysctl.d/99-ssh-only.conf 2>/dev/null
   sysctl --system >/dev/null 2>&1
-  nft -f /etc/nftables.d/ssh-only-nat.nft >/dev/null 2>&1
+  print_warn "OpenVPN needs NAT (masquerade) for client internet; add it yourself"
+  print_warn "if your VPS firewall does not do it: iptables -t nat -A POSTROUTING -s 10.9.0.0/24 -o eth0 -j MASQUERADE"
 
   systemctl enable openvpn-server@server-tcp-1194 >/dev/null 2>&1
   systemctl restart openvpn-server@server-tcp-1194 >/dev/null 2>&1

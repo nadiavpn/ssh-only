@@ -101,8 +101,8 @@ Download the client binary for your users via menu -> `7`.
 
 ### Notes
 
-- The server listens on `udp/5300`; a firewall NAT redirect sends public
-  `udp/53` to it. Port 53 stays free for the system resolver.
+- The server listens on `udp/53` directly. No firewall rule is added by the
+  script; if your provider firewall blocks udp/53, open it there.
 - Keys live in `/etc/slowdns/` (`server.key`, `server.pub`). Regenerating keys
   invalidates existing client configs.
 

@@ -16,7 +16,7 @@ SD_KEY="${SD_DIR}/server.key"
 SD_PUB="${SD_DIR}/server.pub"
 SD_CONF="${SD_DIR}/slowdns.conf"
 SD_UNIT="/etc/systemd/system/slowdns.service"
-SD_PORT="5300"          # dnstt listens here (udp)
+SD_PORT="53"            # dnstt listens on udp/53 directly (no firewall redirect)
 SD_FWD="127.0.0.1:109"  # forward to Dropbear
 # Static dnstt builds (net2share mirrors upstream bamsoftware dnstt)
 SD_RELEASE_BASE="https://github.com/net2share/dnstt/releases/download/latest"
@@ -131,29 +131,9 @@ EOF
   systemctl daemon-reload
 }
 
-sd_fw_add() {
-  command -v nft >/dev/null 2>&1 || return 0
-  mkdir -p /etc/nftables.d
-  cat >/etc/nftables.d/ssh-only-nat.nft <<'NFT'
-table ip ssh_only_nat {
-  chain prerouting {
-    type nat hook prerouting priority dstnat; policy accept;
-    udp dport 53 redirect to :5300
-  }
-  chain postrouting {
-    type nat hook postrouting priority srcnat; policy accept;
-    oifname != "lo" masquerade
-  }
-}
-NFT
-  nft -f /etc/nftables.d/ssh-only-nat.nft >/dev/null 2>&1
-}
-
-sd_fw_del() {
-  command -v nft >/dev/null 2>&1 || return 0
-  nft delete table ip ssh_only_nat >/dev/null 2>&1
-  rm -f /etc/nftables.d/ssh-only-nat.nft 2>/dev/null
-}
+# Firewall is intentionally not modified: the server binds udp/53 directly.
+sd_fw_add() { :; }
+sd_fw_del() { :; }
 
 # --------------------------------------------------------
 sd_show_client_config() {

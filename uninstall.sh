@@ -107,12 +107,14 @@ if [[ -f /swapfile ]]; then
     fi
 fi
 
-echo "[8/8] Removing firewall rules..."
-# Remove only our nftables tables; leave the rest of the system firewall alone.
+echo "[8/8] Cleaning up leftover firewall rules from older versions..."
+# Older versions installed an nftables filter/NAT. Remove only those tables;
+# the rest of the system firewall is left alone. Nothing is re-applied.
 nft delete table inet ssh_only 2>/dev/null
 nft delete table ip ssh_only_nat 2>/dev/null
 rm -f /etc/nftables.d/ssh-only-filter.nft /etc/nftables.d/ssh-only-nat.nft 2>/dev/null
-nft -f /etc/nftables.conf >/dev/null 2>&1
+systemctl disable --now nftables 2>/dev/null
+echo "  done (firewall left as your provider set it)."
 
 echo ""
 echo -e "\e[0;42;30m              UNINSTALLATION COMPLETE                       \e[0m"
