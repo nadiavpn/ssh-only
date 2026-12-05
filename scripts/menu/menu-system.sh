@@ -19,7 +19,8 @@ menu_system() {
     ui_opt 7  "Telegram Setup"
     ui_opt 8  "SlowDNS (SSH over DNS)"
     ui_opt 9  "Cache / Log Cleaner"
-    ui_opt 10 "Uninstall Script"
+    ui_opt 10 "Update Script"
+    ui_opt 11 "Uninstall Script"
     ui_rule
     ui_opt 0 "Back to Main Menu"
     ui_foot
@@ -34,7 +35,8 @@ menu_system() {
         7) clear ; set-telegram ;;
         8) clear ; menu-slowdns ;;
         9) clear ; clean ;;
-        10) clear ; uninstall ;;
+        10) clear ; menu-update ;;
+        11) clear ; uninstall ;;
         0|x|X) clear ; menu ;;
         *) err "Invalid option."; sleep 1; menu_system ;;
     esac

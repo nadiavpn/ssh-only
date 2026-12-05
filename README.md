@@ -13,6 +13,7 @@ Enterprise-grade SSH management system for **Debian 13 (trixie)** and **Ubuntu 2
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
 - **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`), auto-expire daemon (`auto-expire`).
 - **Automatic Cache & Log Cleaner**: daily systemd timer (`clean.timer`) that purges apt cache, vacuums the journal, trims tmp and oversized logs, deletes old backups, and drops the page cache. Manual menu: System -> Cache / Log Cleaner.
+- **Self-Update**: pull the latest management scripts straight from GitHub without reinstalling. Menu: System -> Update Script (check / force update). Accounts, database, certificates and installed services are left untouched.
 - **SQLite Database**: Native SQLite storage (`/etc/ssh-only/ssh.db`) with WAL journal mode and full audit logging.
 - **System Tools**: Dynamic RAM-aware swap management, DNS Changer, Timezone Changer, Dropbear Version Compiler, Service Status Inspector, Telegram Notification setup, Encrypted Backup & Restore.
 
@@ -100,6 +101,21 @@ Download the client binary for your users via menu -> `7`.
 Runs automatically every day through `clean.timer`. To run it manually or toggle
 the timer: `menu` -> `5` (System) -> `9` (Cache / Log Cleaner). Tunables live in
 `/etc/ssh-only/clean.conf` (log retention, tmp age, backup retention, journal cap).
+
+## Updating
+
+Once installed on a VPS you do not need to reinstall to get new versions. Open
+`menu` -> `5` (System) -> `10` (Update Script) and choose:
+
+- **Check for update** — compares the installed revision with GitHub `main`;
+  offers to update when a newer one exists.
+- **Update now (force)** — pulls and deploys regardless.
+- **Update info** — shows what an update replaces.
+
+Update sources, in order: the local git checkout (if present, via `git pull`),
+otherwise the GitHub tarball. Only the management scripts (`/usr/local/sbin`)
+and libraries (`/usr/local/sbin/lib`) are replaced; accounts, the SQLite
+database, TLS certificates and running services are not modified.
 
 ## License
 
