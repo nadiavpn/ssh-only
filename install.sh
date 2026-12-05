@@ -1831,8 +1831,26 @@ echo -e " Run 'menu' to open the SSH management panel."
 echo -e " Tip: configure Telegram (System -> Telegram Setup) for notifications."
 echo ""
 
-SELF="$(readlink -f "$0" 2>/dev/null)"
 cd /root || exit 1
-[[ -n "$SELF" && -f "$SELF" ]] && rm -f "$SELF" 2>/dev/null
-rm -f /root/install.sh /root/uninstall.sh 2>/dev/null
+
+# Remove a copy of the installer that was dropped in /root, but never the one
+# inside a git checkout: deleting it leaves "git status" dirty with a missing
+# file, so the next "git pull" of the update/reinstall flow stops working.
+cleanup_installer() {
+  local self; self="$(readlink -f "$0" 2>/dev/null)"
+  local dir; dir="$(dirname "$self" 2>/dev/null)"
+  local in_git=0
+  if [[ -n "$dir" ]] && git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+    in_git=1
+    print_info "Installer kept in its git checkout ($self)."
+  fi
+  if [[ -f /root/install.sh && "$(readlink -f /root/install.sh)" != "$self" ]]; then
+    rm -f /root/install.sh
+  fi
+  [[ -f /root/uninstall.sh ]] && rm -f /root/uninstall.sh
+  if [[ "$in_git" -eq 0 && -n "$self" && -f "$self" ]]; then
+    rm -f "$self" 2>/dev/null
+  fi
+}
+cleanup_installer
 exit 0
