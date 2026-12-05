@@ -190,6 +190,28 @@ System menu (`5`):
 If a VPN client cannot connect, run `menu` -> `5` -> `7` first: that screen shows
 which service is down or which port is not listening.
 
+## Testing the ports
+
+A normal browser/curl test only proves the port answers HTTP. Inside the
+tunnel, port 80/443 speak WebSocket, and the old config returned `444`
+(connection closed with no reply) for anything else — which looks exactly
+like a dead port. That is fixed: the site now serves a small landing page
+(`/var/www/html/nadia/index.html`), so plain HTTP gets a real response.
+
+```bash
+# HTTP on 80 (and on 443 with a hostname that matches the certificate)
+curl -sI http://SERVER_IP/            # expect HTTP/1.1 200 OK
+curl -skI https://YOUR_DOMAIN/        # expect HTTP/1.1 200 OK
+
+# WebSocket endpoint used by the VPN apps
+curl -sI -H 'Upgrade: websocket' -H 'Connection: Upgrade' http://SERVER_IP/ssh
+
+# What is actually listening
+ss -tulpn | grep -E ':(80|443|8888)\b'
+```
+
+`menu` -> `5` -> `7` (Diagnosa Koneksi) shows the same information per port.
+
 ## Supported OS
 
 - Debian 13 (trixie) — x86_64 / aarch64

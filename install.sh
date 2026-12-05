@@ -666,6 +666,42 @@ nginx_install_logic() {
   mkdir -p /var/www/html/nadia
   chmod 755 /var/www/html/nadia
 
+  # A plain landing page so port 80/443 answer normal HTTP requests too.
+  # Without it the catch-all 'return 444' makes any non-WebSocket test look
+  # like the port is dead, which is misleading when diagnosing.
+  cat >/var/www/html/nadia/index.html <<'HTML'
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nadia VPN SSH Only</title>
+<style>
+  body{background:#0d1117;color:#c9d1d9;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+       margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center}
+  .box{max-width:560px;padding:32px;text-align:center}
+  h1{color:#00ff88;font-size:22px;margin:0 0 8px}
+  p{color:#8b949e;font-size:14px;margin:6px 0}
+  a{color:#00d2ff;text-decoration:none}
+  .ok{display:inline-block;margin-top:16px;padding:6px 14px;border:1px solid #00ff88;
+      border-radius:20px;color:#00ff88;font-size:13px}
+</style>
+</head>
+<body>
+  <div class="box">
+    <h1>Nadia VPN SSH Only</h1>
+    <p>Server aktif dan siap melayani.</p>
+    <span class="ok">HTTP port 80 OK</span>
+    <p style="margin-top:20px">
+      Telegram: <a href="https://t.me/channel_Nadia_Store">Channel</a> &middot;
+      <a href="https://t.me/Nadia_Store_Chat">Grup</a><br>
+      Web: <a href="https://www.nadiavpn.web.id/login">nadiavpn.web.id</a>
+    </p>
+  </div>
+</body>
+</html>
+HTML
+
   # Essential: nginx's stock site also does "listen 80" and would fight
   # HAProxy for port 80 (HAProxy could not bind -> 80/WS dead). Remove it,
   # and set an explicit limit so nothing (e.g. badvpn's huge fd count)
@@ -739,7 +775,10 @@ server {
     }
 
     location / {
-        if (\$http_upgrade != "websocket") { return 444; }
+        # Normal HTTP: serve the landing page (root of the site) or the file.
+        try_files \$uri \$uri/ /index.html =404;
+
+        # WebSocket upgrade (SSH over WS): tunnel to the proxy.
         proxy_pass http://ssh_ws;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
