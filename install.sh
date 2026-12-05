@@ -288,32 +288,15 @@ else
   print_error "Database library missing; menu may not function."
 fi
 
-print_info "Hardening Firewall (nftables - strict allowlist)..."
+print_info "Configuring firewall (firewall filtering disabled)..."
+# The input filter is intentionally NOT enabled: a strict allowlist with
+# 'policy drop' can lock you out of your own VPS (SSH, panel, custom ports).
+# Only the NAT rules are built, because SlowDNS and OpenVPN need them:
+#   udp/53 -> 5300 (DNSTT) and masquerade for the VPN tunnel.
 apt-get install -y nftables >/dev/null 2>&1
 if command -v ufw >/dev/null 2>&1; then ufw --force disable >/dev/null 2>&1 || true; fi
 
 mkdir -p /etc/nftables.d
-cat >/etc/nftables.d/ssh-only-filter.nft <<'NFT'
-table inet ssh_only {
-  chain input {
-    type filter hook input priority filter; policy drop;
-    iif lo accept
-    ct state established,related accept
-    ct state invalid drop
-    ip protocol icmp accept
-    ip6 nexthdr icmpv6 accept
-    tcp dport { 22, 3303, 109, 80, 443, 8888, 8081, 1194 } accept
-    udp dport { 53, 5300, 7300, 68 } accept
-  }
-  chain forward {
-    type filter hook forward priority filter; policy accept;
-  }
-  chain output {
-    type filter hook output priority filter; policy accept;
-  }
-}
-NFT
-
 cat >/etc/nftables.d/ssh-only-nat.nft <<'NFT'
 table ip ssh_only_nat {
   chain prerouting {
@@ -330,12 +313,15 @@ NFT
 cat >/etc/nftables.conf <<'NFT'
 #!/usr/sbin/nft -f
 flush ruleset
-include "/etc/nftables.d/*.nft"
+# No input filter on purpose: nothing here blocks incoming traffic.
+include "/etc/nftables.d/ssh-only-nat.nft"
 NFT
 
-systemctl enable nftables --now >/dev/null 2>&1
+rm -f /etc/nftables.d/ssh-only-filter.nft 2>/dev/null
+nft delete table inet ssh_only 2>/dev/null   # drop a filter from earlier versions
+systemctl disable --now nftables >/dev/null 2>&1
 nft -f /etc/nftables.conf >/dev/null 2>&1
-print_success "Firewall locked down (nftables allowlist)."
+print_success "Firewall filtering disabled (NAT rules for SlowDNS/OpenVPN kept)."
 
 print_info "Applying network tuning for ${TIER} tier (${RAM_MB} MB RAM, ${CPU_CORES} CPU)..."
 # Use a dedicated drop-in: survives unrelated packages that rewrite /etc/sysctl.conf.
