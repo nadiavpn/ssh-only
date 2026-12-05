@@ -5,6 +5,9 @@
 # License: Apache License 2.0 (see LICENSE file)
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
+
+# Bound the depth: see menu_depth_guard in lib/common.sh.
+menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
 require_root
 
 UREPO_OWNER="nadiavpn"
@@ -86,6 +89,8 @@ menu_reinstall() {
   ui_opt 0 "Back to System Menu"
   ui_foot
   read -rp " Select option : " opt
+  # No input (stdin closed): leave instead of looping in place.
+  if [[ -z "${opt:-}" && ! -t 0 ]]; then clear ; menu ; exit 0; fi
   case "$opt" in
     1) reinstall_run ;;
     2) show_info ;;

@@ -8,6 +8,8 @@
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 
 menu_backup() {
+  # Bound the depth: see menu_depth_guard in lib/common.sh.
+  menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
     clear
     ui_header "BACKUP & RESTORE"
     ui_opt 1 "Backup now (encrypted -> Telegram)"
@@ -15,7 +17,10 @@ menu_backup() {
     ui_rule
     ui_opt 0 "Back to Main Menu"
     ui_foot
-    read -rp " Select option : " opt
+    # No input (stdin closed): leave instead of looping back here.
+    if ! read -rp " Select option : " opt; then
+        clear ; menu ; exit 0
+    fi
     case "$opt" in
         1) clear ; backup ; ui_back ; menu_backup ;;
         2) clear ; restore ; ui_back ; menu_backup ;;

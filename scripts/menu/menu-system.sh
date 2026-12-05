@@ -8,6 +8,8 @@
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 
 menu_system() {
+  # Bound the depth: see menu_depth_guard in lib/common.sh.
+  menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
     clear
     ui_header "SYSTEM PANEL"
     # Grouped so seventeen items stay readable: only the numbering is fixed
@@ -39,7 +41,10 @@ menu_system() {
     ui_rule
     ui_opt 0 "Back to Main Menu"
     ui_foot
-    read -rp " Select option : " opt
+    # No input (stdin closed): leave instead of looping back here.
+    if ! read -rp " Select option : " opt; then
+        clear ; menu ; exit 0
+    fi
     case "$opt" in
         1) clear ; menu-host ;;
         2) clear ; change-dns ;;

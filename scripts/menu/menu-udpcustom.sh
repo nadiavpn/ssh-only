@@ -262,6 +262,8 @@ uc_uninstall() {
 }
 
 menu_udpcustom() {
+  # Bound the depth: see menu_depth_guard in lib/common.sh.
+  menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
   clear
   ui_header "UDP CUSTOM (ziVPN) PANEL"
   if uc_installed; then
@@ -283,6 +285,8 @@ menu_udpcustom() {
   ui_opt 0 "Back to System Menu"
   ui_foot
   read -rp " Select option : " opt
+  # No input (stdin closed): leave instead of looping in place.
+  if [[ -z "${opt:-}" && ! -t 0 ]]; then clear ; menu ; exit 0; fi
   case "$opt" in
     1) uc_install ;;
     2) uc_show ;;

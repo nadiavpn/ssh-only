@@ -8,6 +8,9 @@
 [[ -f /usr/local/sbin/lib/db.sh ]] && . /usr/local/sbin/lib/db.sh && db_init 2>/dev/null
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 
+# Bound the depth: see menu_depth_guard in lib/common.sh.
+menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
+
 # Colours come from lib/common.sh (RED/GREEN/YELLOW/CYAN/WHITE). Only the two
 # that this file actually formats by hand are defined here; the rest were
 # unused leftovers that shellcheck flagged on every run.
@@ -165,7 +168,16 @@ ui_rule
 ui_opt x "Exit"
 ui_foot
 
-read -rp " Select Option : " mm
+# Bounded input: when the menu runs without a terminal (or stdin is closed),
+# "read" returns immediately with end-of-file and an empty answer. Recursing on
+# that turns into an endless loop of processes: this is exactly how the menu
+# spawned 500 copies of itself and exhausted the server so that no SSH session
+# could start. End-of-file now exits instead.
+if ! read -rp " Select Option : " mm; then
+    clear
+    echo " No input available (stdin closed). Exiting."
+    exit 0
+fi
 case $mm in
 1) clear ; run_cc ; menu-ssh ;;
 2) clear ; run_cc ; add-bulk ;;

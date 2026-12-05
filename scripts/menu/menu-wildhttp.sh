@@ -163,6 +163,8 @@ wh_test() {
 
 # --------------------------------------------------------
 menu_wildhttp() {
+  # Bound the depth: see menu_depth_guard in lib/common.sh.
+  menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
   clear
   ui_header "MESIN WS / WILD HTTP"
   ui_status "Mesin" "$(wh_state)"
@@ -179,7 +181,10 @@ menu_wildhttp() {
   ui_rule
   ui_opt 0 "Back to System Menu"
   ui_foot
-  read -rp " Select option : " opt
+  # No input (stdin closed): leave instead of looping back here.
+  if ! read -rp " Select option : " opt; then
+      clear ; menu ; exit 0
+  fi
   case "$opt" in
     1) wh_install ;;
     2) clear ; menu ;;   # routing diatur dari installer (mode wild)

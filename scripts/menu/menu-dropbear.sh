@@ -6,6 +6,9 @@
 # Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
+
+# Bound the depth: see menu_depth_guard in lib/common.sh.
+menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
 BIGreen='\033[1;92m'
 BIRed='\033[1;91m'
 BIYellow='\033[1;93m'
@@ -28,6 +31,8 @@ ui_rule
 ui_opt 0 "Back to Menu"
 ui_foot
 read -rp " Select menu : " opt
+# No input (stdin closed): leave instead of looping in place.
+if [[ -z "${opt:-}" && ! -t 0 ]]; then clear ; menu ; exit 0; fi
 echo -e ""
 case $opt in
 1) clear ; DROPBEAR_VERSION="2018.76" ;;

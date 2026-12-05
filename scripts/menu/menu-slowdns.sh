@@ -322,6 +322,8 @@ sd_uninstall() {
 
 # --------------------------------------------------------
 menu_slowdns() {
+  # Bound the depth: see menu_depth_guard in lib/common.sh.
+  menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
     clear
     ui_header "SLOWDNS (SSH OVER DNS) PANEL"
     if sd_installed; then
@@ -343,6 +345,8 @@ menu_slowdns() {
     ui_opt 0 "Back to Main Menu"
     ui_foot
     read -rp " Select option : " opt
+    # No input (stdin closed): leave instead of looping in place.
+    if [[ -z "${opt:-}" && ! -t 0 ]]; then clear ; menu ; exit 0; fi
     case "$opt" in
         1) sd_install ;;
         2) sd_set_domain ;;

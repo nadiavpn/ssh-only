@@ -107,6 +107,8 @@ hs_root_login_change() {
   ui_opt 0 "Batal"
   ui_foot
   read -rp " Select option : " opt
+  # No input (stdin closed): treat as "Batal" instead of continuing.
+  [[ -z "${opt:-}" && ! -t 0 ]] && { warn "Dibatalkan."; sleep 1; return; }
   case "$opt" in
     1) local want="prohibit-password" ;;
     2) local want="yes" ;;
@@ -247,6 +249,8 @@ hs_show() {
 }
 
 menu_hardening() {
+  # Bound the depth: see menu_depth_guard in lib/common.sh.
+  menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
   while true; do
     clear
     ui_header "SECURITY HARDENING"
@@ -258,6 +262,8 @@ menu_hardening() {
     ui_opt 0 "Kembali ke System"
     ui_foot
     read -rp " Select option : " opt
+    # No input (stdin closed): leave instead of looping in place.
+    if [[ -z "${opt:-}" && ! -t 0 ]]; then clear ; menu-system ; return; fi
     case "$opt" in
       1) hs_fail2ban_install ;;
       2) hs_root_login_change ;;

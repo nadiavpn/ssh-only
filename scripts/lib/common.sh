@@ -221,3 +221,15 @@ tg_send() {
 require_root() {
   if [[ $EUID -ne 0 ]]; then err "This must be run as root."; exit 1; fi
 }
+
+# Safety net: a menu that keeps asking with no usable terminal (stdin closed,
+# piped, or no tty) would otherwise loop and spawn copies of itself until the
+# host cannot fork any more - that is what left an SSH host unable to start a
+# session. Each entry through the menu counts; past a small depth with no tty
+# the menu stops instead of looping.
+menu_depth_guard() {
+  local d="${MENU_DEPTH:-0}"
+  (( d >= 3 )) && ! [[ -t 0 ]] && return 1
+  export MENU_DEPTH=$(( d + 1 ))
+  return 0
+}

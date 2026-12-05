@@ -7,6 +7,9 @@
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 
+# Bound the depth: see menu_depth_guard in lib/common.sh.
+menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
+
 green='\033[0;92m'
 red='\033[0;91m'
 yellow='\033[0;93m'
@@ -111,6 +114,8 @@ menu1() {
     ui_opt 0 "Back to Menu"
     ui_foot
     read -rp " Select option : " ope
+    # No input (stdin closed): leave instead of looping in place.
+    if [[ -z "${opt:-}" && ! -t 0 ]]; then clear ; menu ; exit 0; fi
     case $ope in
         1) addhost ;;
         2) cert ;;
