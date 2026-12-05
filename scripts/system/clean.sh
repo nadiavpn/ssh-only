@@ -51,8 +51,13 @@ clean_journal() {
 
 clean_tmp() {
   info "Removing /tmp and /var/tmp entries older than ${TMP_AGE_DAYS} days..."
-  find /tmp -mindepth 1 -mtime +"${TMP_AGE_DAYS}" -exec rm -rf {} + 2>/dev/null
-  find /var/tmp -mindepth 1 -mtime +"${TMP_AGE_DAYS}" -exec rm -rf {} + 2>/dev/null
+  # Skip systemd-private-*: running services (OpenVPN, logind, rsyslog) keep
+  # their private /tmp there, and systemd-tmpfiles leaves them alone too.
+  local d
+  for d in /tmp /var/tmp; do
+    find "$d" -mindepth 1 -name 'systemd-private-*' -prune \
+      -o -mtime +"${TMP_AGE_DAYS}" -exec rm -rf {} + 2>/dev/null
+  done
   # drop our own scratch dirs if stale
   rm -rf /root/.backup_work /root/.restore_work 2>/dev/null
   ok "temporary files cleaned."

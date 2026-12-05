@@ -27,7 +27,9 @@ fi
 botToken=$(cat "$AS_BOTKEY" 2>/dev/null)
 chatId=$(cat "$AS_CHATID" 2>/dev/null)
 if [[ -z "$botToken" || -z "$chatId" ]]; then
-  err "Telegram bot.key/client.id not configured."; exit 1
+  # Not an error: the hourly timer runs whether or not Telegram is set up,
+  # and exiting 1 marked backup.service failed every hour.
+  info "Telegram not configured (System -> Telegram Setup); backup skipped."; exit 0
 fi
 
 info "Preparing backup..."
@@ -37,7 +39,9 @@ sqlite3 "$AS_DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1
 cp -f "$AS_DB" "$work/etc/" 2>/dev/null
 cp -f "$AS_DOMAIN_FILE" "$work/etc/" 2>/dev/null
 cp -f "$AS_BOTKEY" "$AS_CHATID" "$work/etc/" 2>/dev/null
-cp -f /etc/passwd /etc/shadow /etc/group /etc/gshadow "$work/" 2>/dev/null
+# /etc/passwd, shadow and group are deliberately left out: they carried
+# root's password hash to Telegram every hour, and restoring them broke
+# system users. restore rebuilds customer accounts from the database.
 
 apt-get install -y zip >/dev/null 2>&1
 ( cd "$work" && zip -rqP "$PASSWORD" "$zip_file" . )
