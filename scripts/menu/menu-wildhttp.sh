@@ -1,26 +1,42 @@
 #!/usr/bin/env bash
 # ========================================================
 # Project: Nadia VPN SSH Only
-# Description: Wild-HTTP engine option (accepts any payload, replies 200 OK)
-#              Uses the pure-C ssh-ws from nadiavpn/sshws, amd64 only.
+# Description: The WS engine: check it, test payloads, repair it
+#              (the pure-C ssh-ws from nadiavpn/sshws, amd64)
 # License: Apache License 2.0 (see LICENSE file)
+# ========================================================
+# There is one WS engine. The C build answers a normal WebSocket upgrade and
+# any odd payload (any method, path or HTTP version), so there is nothing to
+# switch between: this screen used to swap it for the older Go build and
+# back, and every swap restarted it and dropped every WS customer.
+#
+# The repair option only acts when the engine is missing, is not the C build,
+# or is stopped. A healthy engine is never replaced.
 # ========================================================
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 require_root
 
 WH_URL="https://raw.githubusercontent.com/nadiavpn/sshws/main/bin/amd64/ssh-ws"
 WH_BIN="/usr/local/bin/ssh-ws"
-WH_GO_BAK="/usr/local/bin/ssh-ws.go"
-WH_WILD_BAK="/usr/local/bin/ssh-ws.wild"
+WH_LOCAL="/usr/local/bin/ssh-ws.wild"   # last good copy, used before downloading
 WH_UNIT="/etc/systemd/system/ssh-ws.service"
 
-wh_arch_ok() { [[ "$(uname -m)" == "x86_64" ]]; }
-wh_is_wild()  { [[ -x "$WH_BIN" ]] && strings "$WH_BIN" 2>/dev/null | grep -q "Pure C"; }
+wh_arch_ok()  { [[ "$(uname -m)" == "x86_64" ]]; }
+wh_is_elf()   { [[ "$(head -c 4 "$1" 2>/dev/null | od -An -c | tr -d ' \n')" == "177ELF" ]]; }
+wh_is_c()     { [[ -s "$1" ]] && wh_is_elf "$1" && strings "$1" 2>/dev/null | grep -q "Pure C"; }
+wh_running()  { systemctl is-active --quiet ssh-ws 2>/dev/null; }
+
+wh_state() {
+  local kind
+  if [[ ! -x "$WH_BIN" ]]; then echo -e "${RED}tidak terpasang${NC}"; return; fi
+  if wh_is_c "$WH_BIN"; then kind="C, payload bebas"; else kind="standar (Go)"; fi
+  if wh_running; then echo -e "${GREEN}aktif${NC} (${kind})"; else echo -e "${RED}mati${NC} (${kind})"; fi
+}
 
 wh_write_unit() {
   cat > "$WH_UNIT" <<'EOF'
 [Unit]
-Description=SSH WebSocket Proxy (wild-HTTP engine)
+Description=SSH WebSocket Proxy
 After=network.target dropbear.service
 Wants=network-online.target
 
@@ -38,126 +54,143 @@ EOF
   systemctl daemon-reload
 }
 
-wh_state() {
-  if [[ ! -x "$WH_BIN" ]]; then echo "tidak ada"; return; fi
-  if wh_is_wild; then echo "wild (C)"; else echo "standar (Go/GO-TUNNEL)"; fi
+wh_report_start() {
+  sleep 2
+  if wh_running; then
+    ok "Mesin WS aktif di port 8888."
+    return 0
+  fi
+  err "Mesin WS tidak mau jalan. Log terakhir:"
+  journalctl -u ssh-ws -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
+  return 1
 }
 
 # --------------------------------------------------------
-wh_install() {
+wh_repair() {
   clear
-  ui_header "PASANG MESIN WILD-HTTP (C)"
-  warn "Biner ini dari repo nadiavpn/sshws dan berjalan sebagai root."
-  warn "Hanya tersedia untuk amd64. Jangan lanjut kalau Anda tidak mempercayainya."
-  ui_rule
-  ui_kv "Mesin sekarang" "$(wh_state)"
-  ui_kv "Arsitektur" "$(uname -m)"
+  ui_header "PERBAIKI MESIN WS"
+  ui_status "Mesin" "$(wh_state)"
   ui_rule
 
+  # Other architectures have no C build: the standard engine is the only one.
   if ! wh_arch_ok; then
-    err "Arsitektur $(uname -m) tidak didukung (hanya x86_64)."
-    ui_back; return 1
-  fi
-  if systemctl is-active --quiet ssh-ws 2>/dev/null && wh_is_wild; then
-    ok "Mesin wild-HTTP sudah terpasang."
+    info "Mesin C hanya untuk x86_64; server $(uname -m) ini memakai mesin standar."
+    if wh_running; then
+      ok "Mesin WS normal. Tidak ada yang diubah."
+    elif [[ -x "$WH_BIN" ]]; then
+      info "Menyalakan mesin WS..."
+      systemctl restart ssh-ws >/dev/null 2>&1; wh_report_start
+    else
+      err "Mesin WS tidak terpasang. Jalankan Reinstall Script."
+    fi
     ui_back; return 0
   fi
 
-  read -rp " Lanjut pasang? (y/N): " c
+  if wh_is_c "$WH_BIN" && wh_running; then
+    ok "Mesin WS normal. Tidak ada yang diubah."
+    ui_back; return 0
+  fi
+
+  # Right binary, service down: nobody is connected, just start it.
+  if wh_is_c "$WH_BIN"; then
+    info "Mesin terpasang tapi mati; menyalakan..."
+    systemctl enable ssh-ws >/dev/null 2>&1
+    systemctl restart ssh-ws >/dev/null 2>&1
+    wh_report_start
+    ui_back; return 0
+  fi
+
+  # Missing, or still the old Go build: put the C engine in place.
+  warn "Mesin WS akan dipasang ulang (biner C, berjalan sebagai root)."
+  wh_running && warn "Pelanggan WS yang sedang tersambung akan terputus sebentar."
+  read -rp " Lanjut? (y/N): " c
   [[ "$c" =~ ^[Yy]$ ]] || { info "Dibatalkan."; sleep 1; return 0; }
 
-  info "Mengunduh biner dari $WH_URL ..."
-  local tmp; tmp=$(mktemp)
-  if ! curl -fsSL "$WH_URL" -o "$tmp"; then
-    err "Gagal mengunduh dari GitHub."; rm -f "$tmp"; ui_back; return 1
-  fi
-  if [[ "$(head -c 4 "$tmp" | od -An -c | tr -d ' \n')" != "177ELF" ]]; then
-    err "File yang diunduh bukan biner ELF Linux."; rm -f "$tmp"; ui_back; return 1
+  local tmp prev=""
+  tmp=$(mktemp)
+  if wh_is_c "$WH_LOCAL"; then
+    info "Memakai salinan lokal ${WH_LOCAL}."
+    cp -f "$WH_LOCAL" "$tmp"
+  else
+    info "Mengunduh mesin dari ${WH_URL} ..."
+    if ! curl -fsSL --proto '=https' "$WH_URL" -o "$tmp"; then
+      err "Gagal mengunduh. Tidak ada yang diubah."; rm -f "$tmp"; ui_back; return 1
+    fi
+    if ! wh_is_c "$tmp"; then
+      err "File yang diunduh bukan mesin WS C. Tidak ada yang diubah."; rm -f "$tmp"; ui_back; return 1
+    fi
   fi
 
-  # Keep the current (Go) engine so we can go back at any time.
-  if [[ -x "$WH_BIN" ]] && ! wh_is_wild; then
-    cp -f "$WH_BIN" "$WH_GO_BAK"
-    info "Mesin lama disimpan: $WH_GO_BAK"
-  fi
-  install -m 0755 "$tmp" "$WH_WILD_BAK"
-  rm -f "$tmp"
-
-  # libidn2 is linked by the C binary; install if missing.
+  # The C binary links libidn2.
   if ! ldconfig -p 2>/dev/null | grep -q libidn2; then
-    info "Memasang libidn2-0 (dibutuhkan biner C)..."
+    info "Memasang libidn2-0..."
     apt-get install -y libidn2-0 >/dev/null 2>&1 || true
   fi
 
-  cp -f "$WH_WILD_BAK" "$WH_BIN"
+  if [[ -x "$WH_BIN" ]]; then prev=$(mktemp); cp -fp "$WH_BIN" "$prev"; fi
+  install -m 0755 "$tmp" "$WH_BIN"
+  install -m 0755 "$tmp" "$WH_LOCAL"
+  rm -f "$tmp"
   wh_write_unit
+  systemctl enable ssh-ws >/dev/null 2>&1
   systemctl restart ssh-ws >/dev/null 2>&1
-  sleep 2
 
-  if systemctl is-active --quiet ssh-ws 2>/dev/null; then
-    ok "Mesin wild-HTTP aktif di port 8888."
-    info "Sekarang payload apa pun (path/method/versi HTTP bebas) diterima."
-  else
-    err "Gagal start; mengembalikan mesin lama."
-    journalctl -u ssh-ws -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
-    if [[ -x "$WH_GO_BAK" ]]; then
-      cp -f "$WH_GO_BAK" "$WH_BIN"
-      wh_write_unit
-      systemctl restart ssh-ws >/dev/null 2>&1
-      ok "Mesin lama dipulihkan."
-    fi
+  if ! wh_report_start && [[ -n "$prev" ]]; then
+    warn "Mengembalikan biner sebelumnya..."
+    install -m 0755 "$prev" "$WH_BIN"
+    systemctl restart ssh-ws >/dev/null 2>&1
+    wh_report_start
   fi
+  [[ -n "$prev" ]] && rm -f "$prev"
   ui_back
 }
 
-wh_revert() {
-  clear
-  ui_header "KEMBALIKAN KE MESIN STANDAR (Go)"
-  if [[ ! -x "$WH_GO_BAK" ]]; then
-    warn "Tidak ada cadangan mesin Go ($WH_GO_BAK)."
-    info "Jalankan Update Script atau Reinstall untuk memasang ulang mesin standar."
-    ui_back; return 1
-  fi
-  read -rp " Kembalikan? (y/N): " c
-  [[ "$c" =~ ^[Yy]$ ]] || { info "Dibatalkan."; sleep 1; return 0; }
-  cp -f "$WH_GO_BAK" "$WH_BIN"
-  wh_write_unit
-  systemctl restart ssh-ws >/dev/null 2>&1
-  sleep 2
-  if systemctl is-active --quiet ssh-ws 2>/dev/null; then
-    ok "Mesin standar aktif kembali."
+# --------------------------------------------------------
+# Send one request the way a client would and print the first reply line
+# plus whether the SSH server answered behind it.
+wh_probe() {
+  local port="$1" tls="$2" req="$3" sni out line
+  if [[ "$tls" == 1 ]]; then
+    sni=$(cat "$AS_DOMAIN_FILE" 2>/dev/null)
+    out=$({ printf '%b' "$req"; sleep 2; } \
+      | timeout 4 openssl s_client -quiet -connect "127.0.0.1:${port}" ${sni:+-servername "$sni"} 2>/dev/null \
+      | head -c 400 | tr -d '\r\0')
   else
-    err "Gagal start setelah dikembalikan. Log:"
-    journalctl -u ssh-ws -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
+    out=$(timeout 4 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" || exit 1; printf "%b" "$2" >&3; timeout 2 cat <&3' _ "$port" "$req" 2>/dev/null \
+      | head -c 400 | tr -d '\r\0')
   fi
-  ui_back
+  line=$(printf '%s\n' "$out" | head -1 | tr -cd '[:print:]')
+  if [[ "$line" =~ ^HTTP/[0-9.]+\ (101|200) && "$out" == *SSH-2.0-* ]]; then
+    echo -e "${GREEN}OK${NC}    ${line:9:3}, SSH menjawab"
+  elif [[ -n "$line" ]]; then
+    echo -e "${RED}GAGAL${NC} ${line:0:40}"
+  else
+    echo -e "${RED}GAGAL${NC} tidak ada balasan"
+  fi
 }
 
 wh_test() {
   clear
-  ui_header "UJI MESIN WILD-HTTP"
-  ui_kv "Mesin" "$(wh_state)"
+  ui_header "UJI PAYLOAD MESIN WS"
+  ui_status "Mesin" "$(wh_state)"
   ui_rule
-  echo -e " ${WHITE}Uji payload aneh (harus TIDAK ditolak):${NC}"
-  local code
-  code=$(curl -s -o /dev/null -w "%{http_code}" -m 6 -X GET \
-      --request-target "/cdn-cgi/trace" \
-      -H 'Upgrade: websocket' -H 'Connection: Upgrade' \
-      "http://127.0.0.1:8888/" 2>/dev/null)
-  echo -e "  GET /cdn-cgi/trace (WS)  -> ${GREEN}${code}${NC}"
-  echo
-  echo -e " ${WHITE}Uji versi HTTP aneh:${NC}"
-  printf 'GET /cdn-cgi/trace HTTP/69\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n' \
-    | timeout 6 bash -c 'cat > /dev/tcp/127.0.0.1/8888' 2>/dev/null &
-  sleep 2
-  echo -e "  (kirim 'HTTP/69' ke port 8888 - lihat respons di atas)"
+  local -a names=("WebSocket biasa" "Versi HTTP aneh" "Method/path bebas")
+  local -a reqs=(
+    'GET /ssh HTTP/1.1\r\nHost: bug.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
+    'GET /cdn-cgi/trace HTTP/69\r\nHost: bug.com\r\nUpgrade: websocket\r\n\r\n'
+    'PATCH /apa-saja HTTP/1.1\r\nHost: bug.com\r\n\r\n'
+  )
+  local i spec port tls label
+  for spec in "80|0|Port 80 (HTTP)" "443|1|Port 443 (TLS)"; do
+    IFS='|' read -r port tls label <<<"$spec"
+    echo -e " ${WHITE}${label}${NC}"
+    for i in "${!reqs[@]}"; do
+      printf "   %-20s " "${names[$i]}"
+      wh_probe "$port" "$tls" "${reqs[$i]}" </dev/null
+    done
+  done
   ui_rule
-  echo -e " ${WHITE}Balasan mentah 3 baris pertama:${NC}"
-  { printf 'GET /cdn-cgi/trace HTTP/69\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'; sleep 2; } \
-    | timeout 6 bash -c 'cat > /dev/tcp/127.0.0.1/8888' 2>/dev/null | head -3 | sed 's/^/  /'
-  ui_rule
-  echo -e " ${YELLOW}Catatan:${NC} mesin Go menolak HTTP/69 (505). Mesin C membalas 200/101."
-  ui_foot
+  echo -e " ${WHITE}OK = mesin membalas dan SSH tersambung di belakangnya.${NC}"
   ui_back
 }
 
@@ -166,18 +199,15 @@ menu_wildhttp() {
   # Bound the depth: see menu_depth_guard in lib/common.sh.
   menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
   clear
-  ui_header "MESIN WS / WILD HTTP"
+  ui_header "MESIN WS"
   ui_status "Mesin" "$(wh_state)"
-  ui_kv "Arsitektur" "$(uname -m)"
+  ui_kv "Port" "8888 (lewat 80/443 dan port HAProxy lain)"
   ui_rule
-  echo -e " ${WHITE}Mesin standar (Go) hanya menerima WebSocket yang benar.${NC}"
-  echo -e " ${WHITE}Mesin wild (C) menerima payload apa pun: method, path, dan${NC}"
-  echo -e " ${WHITE}versi HTTP bebas (mis. HTTP/69), dan selalu membalas 200 OK.${NC}"
+  echo -e " ${WHITE}Satu mesin untuk semua: menerima WebSocket biasa dan${NC}"
+  echo -e " ${WHITE}payload bebas (method, path, versi HTTP apa pun).${NC}"
   ui_rule
-  ui_opt 1 "Pasang mesin wild-HTTP (C, amd64)"
-  ui_opt 2 "Beralih: lewati nginx, WS langsung ke 8888"
-  ui_opt 3 "Uji payload aneh"
-  ui_opt 4 "Kembalikan ke mesin standar (Go)"
+  ui_opt 1 "Uji payload"
+  ui_opt 2 "Perbaiki mesin (hanya jika mati/rusak)"
   ui_rule
   ui_opt 0 "Back to System Menu"
   ui_foot
@@ -186,11 +216,9 @@ menu_wildhttp() {
       clear ; menu ; exit 0
   fi
   case "$opt" in
-    1) wh_install ;;
-    2) clear ; menu ;;   # routing diatur dari installer (mode wild)
-    3) wh_test ;;
-    4) wh_revert ;;
-    0|x|X) clear ; menu-system ;;
+    1) wh_test ;;
+    2) wh_repair ;;
+    0|x|X) clear ; menu-system ; exit 0 ;;
     *) err "Pilihan salah."; sleep 1 ;;
   esac
   menu_wildhttp

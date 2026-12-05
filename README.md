@@ -159,36 +159,27 @@ Download the client binary for your users via menu -> `7`.
 
 Not yet included (needs its own component): OHP (9080/9088).
 
-## Wild HTTP payloads (mesin WS)
+## WS engine (mesin WS)
 
-The default WS engine is nginx + `ssh-ws` (Go). It only accepts real
-WebSocket upgrades, so an odd payload such as `GET /cdn-cgi/trace HTTP/69`
-is rejected.
+There is one WS engine: the pure-C `ssh-ws` from `nadiavpn/sshws` (glibc
+x86_64). It answers a normal WebSocket upgrade and any odd payload (any
+method, path and HTTP version, e.g. `GET /cdn-cgi/trace HTTP/69`) with 101 and
+connects it to Dropbear 109. The installer puts it in place automatically on
+amd64; other architectures keep the standard Go engine
+(`SSH_ONLY_WILD=0 ./install.sh` also keeps it).
 
-The repository `nadiavpn/sshws` carries a pure-C `ssh-ws` that accepts **any**
-method, path and HTTP version and answers 200 OK / 101. It is glibc x86_64
-(not musl), so it runs on Debian/Ubuntu.
+HAProxy sends plain HTTP on 80/8080/2082/8880 straight to the engine
+(`default_backend ssh_ws` -> 127.0.0.1:8888).
 
-Engine versions: `nadiavpn/sshws` holds v1.4.0 while the upstream project it
-was forked from shipped v1.3.1. The installer pulls the `nadiavpn` build, and
-`menu` -> `5` -> `15` (Mesin WS) shows and can swap the active engine, keeping
-the Go engine on disk for rollback.
+`menu` -> `5` -> `15` (Mesin WS):
 
-It is installed **automatically by the installer** (amd64 hosts): the Go engine
-is kept as `/usr/local/bin/ssh-ws.go`, and if the C binary fails to start the
-Go engine is restored and the install continues. Skip it with
-`SSH_ONLY_WILD=0 ./install.sh`.
+- option 1 sends a normal WebSocket request, an `HTTP/69` request and an odd
+  method to ports 80 and 443 and shows whether SSH answered behind each
+- option 2 repairs the engine only when it is missing, stopped or still the Go
+  build (from the local copy `/usr/local/bin/ssh-ws.wild`, else a download);
+  a healthy engine is never replaced, because a restart drops every WS customer
 
-HAProxy now routes WS/wild traffic straight to the engine (`default_backend
-ssh_ws` -> 127.0.0.1:8888), the way that project does, instead of through
-nginx. nginx still serves ACME, the REST API and the landing page.
-
-- option 1 installs the C binary (amd64 only) and keeps the Go one as
-  `/usr/local/bin/ssh-ws.go`; if it fails to start, the Go engine is restored
-  automatically
-- option 3 sends a deliberate `HTTP/69` request to port 8888 so you can see
-  the difference
-- option 4 goes back to the Go engine
+There is no longer an option to switch between engines.
 
 This is third-party software running as root. Install it only if you trust it.
 
@@ -228,7 +219,7 @@ System menu (`5`):
 | 12 | UDP Custom (ziVPN) |
 | 13 | Banner SSH |
 | 14 | Reinstall Script (re-run the full installer) |
-| 15 | Mesin WS / Wild HTTP |
+| 15 | Mesin WS (check / test / repair) |
 | 16 | Security Hardening (fail2ban / root login / squid) |
 | 17 | Uninstall Script |
 

@@ -25,7 +25,7 @@ menu_system() {
     ui_opt 9  "SlowDNS (SSH over DNS)"
     ui_opt 12 "UDP Custom (ziVPN)"
     ui_opt 13 "Banner SSH"
-    ui_opt 15 "Mesin WS / Wild HTTP"
+    ui_opt 15 "Mesin WS (cek / uji / perbaiki)"
     ui_rule
     ui_label "MAINTENANCE"
     ui_opt 3  "Speedtest"

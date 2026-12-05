@@ -938,7 +938,8 @@ fi
 # --- Wild-HTTP engine (pure-C ssh-ws from nadiavpn/sshws) ---
 # Accepts any method, path and HTTP version (e.g. 'GET /cdn-cgi/trace HTTP/69')
 # and always answers 200 OK / 101, which is what makes odd payloads and picky
-# ISPs work. amd64 only. The Go engine is kept for instant rollback.
+# ISPs work. amd64 only. It is the one engine on amd64: menu-wildhttp checks,
+# tests and repairs it but no longer swaps it for the Go build.
 wildhttp_install_logic() {
   if [[ "$(uname -m)" != "x86_64" ]]; then
     print_warn "Wild-HTTP engine is amd64 only; skipping on $(uname -m)."
@@ -962,9 +963,11 @@ wildhttp_install_logic() {
     rm -f "$tmp"; return 0
   fi
 
-  # Keep the Go engine so we can go back.
+  # The Go engine stays on disk only as this function's fallback below; the
+  # C copy in ssh-ws.wild is what menu-wildhttp repairs from without a download.
   [[ -x /usr/local/bin/ssh-ws ]] && cp -f /usr/local/bin/ssh-ws /usr/local/bin/ssh-ws.go
   install -m 0755 "$tmp" /usr/local/bin/ssh-ws
+  install -m 0755 "$tmp" /usr/local/bin/ssh-ws.wild
   rm -f "$tmp"
 
   systemctl restart ssh-ws >/dev/null 2>&1
