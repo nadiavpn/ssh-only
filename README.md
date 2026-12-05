@@ -216,10 +216,43 @@ System menu (`5`):
 | 13 | Banner SSH |
 | 14 | Reinstall Script (re-run the full installer) |
 | 15 | Mesin WS / Wild HTTP |
-| 16 | Uninstall Script |
+| 16 | Security Hardening (fail2ban / root login / squid) |
+| 17 | Uninstall Script |
 
 If a VPN client cannot connect, run `menu` -> `5` -> `7` first: that screen shows
 which service is down or which port is not listening.
+
+## Security hardening
+
+Everything in this section is optional and is **never applied by the
+installer**. It changes system security in ways that can affect existing
+clients, so it lives behind a menu you have to walk through:
+
+`menu` -> `5` (System) -> `16` (Security Hardening)
+
+| Option | What it does | Risk |
+|--------|--------------|------|
+| 1. fail2ban | Bans an IP for 1 hour after 5 failed SSH logins in 10 minutes. Watches exactly the SSH ports in `sshd_config`, uses the systemd journal as backend, and always ignores loopback and the private ranges. | Low. It cannot lock you out of a session that is already open, and `fail2ban-client set sshd unbanip <IP>` undoes a ban. |
+| 2. Root login | Sets `PermitRootLogin`. "Key only" is the recommended setting. | **Read the warning.** If the provider panel logs in as root with a password, key-only closes that door too. The script refuses the change when `/root/.ssh/authorized_keys` is empty and rolls back a config `sshd` rejects. |
+| 3. Squid 3128 | Switches the proxy from "open to anyone" to "login required", with the username and password you type. | Medium. Clients have to be given the credentials, otherwise their proxy stops working. The old config is restored automatically if `squid -k parse` or the restart fails. |
+
+`fail2ban` is installed on demand; if the package is unavailable the install
+is aborted with a message instead of leaving a broken jail behind.
+
+The VPN accounts themselves always use the `nologin` shell, so
+`PermitRootLogin` has no effect on them.
+
+## /run/sshd
+
+Debian and Ubuntu drop `/run/sshd` on every boot because `/run` is a tmpfs.
+`sshd.service` normally re-creates it through `RuntimeDirectory`, but when
+`sshd` is started outside systemd nothing does — and then every `sshd` restart
+fails with *Missing privilege separation directory: /run/sshd*, which is what
+several "could not restart SSH" reports come from.
+
+This project provides it three ways: the installer creates it and writes
+`/etc/tmpfiles.d/sshd.conf`, `ssh-guard.timer` runs 30 seconds after boot, and
+`ssh-guard` creates it before doing anything. Keep the timer enabled.
 
 ## Testing the ports
 

@@ -25,7 +25,8 @@ menu_system() {
     ui_opt 13 "Banner SSH"
     ui_opt 14 "Reinstall Script"
     ui_opt 15 "Mesin WS / Wild HTTP"
-    ui_opt 16 "Uninstall Script"
+    ui_opt 16 "Security Hardening (fail2ban / root / squid)"
+    ui_opt 17 "Uninstall Script"
     ui_rule
     ui_opt 0 "Back to Main Menu"
     ui_foot
@@ -46,7 +47,8 @@ menu_system() {
         13) clear ; menu-banner ;;
         14) clear ; menu-reinstall ;;
         15) clear ; menu-wildhttp ;;
-        16) clear ; uninstall ;;
+        16) clear ; menu-hardening ;;
+        17) clear ; uninstall ;;
         0|x|X) clear ; menu ;;
         *) err "Invalid option."; sleep 1; menu_system ;;
     esac

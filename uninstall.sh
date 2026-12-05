@@ -97,7 +97,7 @@ echo "[4/8] Removing management scripts and libraries..."
 rm -rf /usr/local/sbin/lib
 for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     add-ssh trial-ssh delete-ssh renew-ssh recovery-ssh cek-ssh config-ssh list-ssh limit-ip-ssh \
-    add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall menu-udpcustom menu-banner menu-wildhttp diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
+    add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall menu-udpcustom menu-banner menu-wildhttp menu-hardening diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall; do
     rm -f "/usr/local/sbin/$cmd"
 done
 
@@ -145,6 +145,21 @@ if [[ -f /swapfile ]]; then
         sed -i '/swapfile/d' /etc/fstab 2>/dev/null
         rm -f /swapfile
         echo "  Swap removed."
+    fi
+fi
+
+echo "[7b/8] Removing hardening files (fail2ban jail, squid auth)..."
+# Only the files this project created; fail2ban itself and its other jails are
+# left alone in case the host uses them for something else.
+rm -f /etc/fail2ban/jail.d/nadia-sshd.conf 2>/dev/null
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet fail2ban 2>/dev/null; then
+    systemctl restart fail2ban >/dev/null 2>&1
+fi
+rm -f /etc/squid/passwd 2>/dev/null
+if [[ -f /etc/squid/conf.d/nadia.conf ]]; then
+    rm -f /etc/squid/conf.d/nadia.conf
+    if command -v squid >/dev/null 2>&1 && squid -k parse >/dev/null 2>&1; then
+        systemctl restart squid >/dev/null 2>&1
     fi
 fi
 
