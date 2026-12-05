@@ -13,7 +13,12 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   that another service already holds, and validates `sshd_config` with
   `sshd -t` before restarting — a bad file is rolled back automatically.
 - **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
-- **SSL/TLS & Reverse Proxy**: HAProxy SNI multiplexing & Nginx enterprise routing with automatic Let's Encrypt SSL certificates. Falls back to a self-signed certificate if ACME fails, so TLS never blocks the install.
+- **SSL/TLS & Reverse Proxy**: HAProxy SNI routing & Nginx enterprise routing with automatic Let's Encrypt SSL certificates. Falls back to a self-signed certificate if ACME fails, so TLS never blocks the install.
+
+  On port 443 HAProxy reads the TLS ClientHello (SNI) and routes:
+  our own hostnames (`domain`, `www.domain`) to the web/WebSocket stack,
+  and any other SNI — including the hostname a VPN app invents — to SSH.
+  Clients that do not send SNI still work through the HTTP sniff fallback.
 - **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass.
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
 - **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`), auto-expire daemon (`auto-expire`).

@@ -564,7 +564,7 @@ map \$http_upgrade \$connection_upgrade {
 
 server {
     listen 127.0.0.1:81 default_server proxy_protocol;
-    server_name ${domain};
+    server_name ${domain} www.${domain};
 
     location /ssh {
         if (\$http_upgrade != "websocket") { return 444; }
@@ -616,12 +616,17 @@ else
 fi
 
 haproxy_install_logic() {
-  print_info "Configuring HAProxy Enterprise Balancing..."
+  print_info "Configuring HAProxy Enterprise Balancing (with SNI)..."
   apt-get install -y haproxy >/dev/null 2>&1
 
   mkdir -p /etc/haproxy
   cat /etc/ssh-only/xray.crt /etc/ssh-only/xray.key | tee /etc/haproxy/haproxy.pem >/dev/null
   chmod 600 /etc/haproxy/haproxy.pem
+  cp -f /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.bak-hap 2>/dev/null
+
+  # Derive the SNI names served by this host (apex + www).
+  local sni_main="$domain"
+  local sni_www="www.${domain}"
 
   cat >/etc/haproxy/haproxy.cfg <<EOF
 global
@@ -648,9 +653,18 @@ frontend http_in
 frontend tls_in
     bind *:443 ssl crt /etc/haproxy/haproxy.pem
     mode tcp
+    # Wait for the ClientHello so SNI is readable, then decide the backend.
     tcp-request inspect-delay 5s
-    acl is_http req.payload(0,10) -m reg -i ^(GET|POST|HEAD|PUT|OPTIONS|DELETE|PATCH|TRACE|CONNECT)
-    tcp-request content accept if { req.len gt 0 }
+    tcp-request content accept if { req_ssl_hello_type 1 }
+    tcp-request content accept if WAIT_END
+
+    # SNI routing: our own hostnames get the web/WS stack, anything else
+    # (any SNI the client invents) is tunnelled to SSH.
+    acl sni_our_host  req_ssl_sni -i ${sni_main} ${sni_www}
+    # Fallback sniff for clients that do not send SNI.
+    acl is_http       req.payload(0,10)  -m reg -i ^(GET|POST|HEAD|PUT|OPTIONS|DELETE|PATCH|TRACE|CONNECT)
+
+    use_backend nginx_http if sni_our_host
     use_backend nginx_http if is_http
     default_backend ssh_direct
 
@@ -662,6 +676,16 @@ backend ssh_direct
     mode tcp
     server dropbear_node 127.0.0.1:109 check
 EOF
+
+  # Validate before using it; a broken config would take 443 down.
+  mkdir -p /run/haproxy
+  if ! haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1; then
+    print_error "HAProxy config failed validation; restoring the previous one."
+    if [[ -f /etc/haproxy/haproxy.cfg.bak-hap ]]; then
+      cp -f /etc/haproxy/haproxy.cfg.bak-hap /etc/haproxy/haproxy.cfg
+    fi
+  fi
+  rm -f /etc/haproxy/haproxy.cfg.bak-hap
   systemctl enable haproxy --now >/dev/null 2>&1
   check_service haproxy
   print_success "HAProxy Balancing complete."
