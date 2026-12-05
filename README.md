@@ -106,6 +106,42 @@ Download the client binary for your users via menu -> `7`.
 - Keys live in `/etc/slowdns/` (`server.key`, `server.pub`). Regenerating keys
   invalidates existing client configs.
 
+## Menu map
+
+Main menu:
+
+| Key | Panel |
+|-----|-------|
+| 1 | SSH / OpenVPN Panel |
+| 2 | Auto Bulk Create (SSH) |
+| 3 | Account Cleaner |
+| 4 | User Checker |
+| 5 | System Menu |
+| 6 | Backup / Restore |
+| 7 | Dropbear Manager |
+| 8 | Domain & Certificate |
+| 9 | SlowDNS (SSH over DNS) |
+
+System menu (`5`):
+
+| Key | Item |
+|-----|------|
+| 1 | Change Domain / Renew SSL |
+| 2 | Change DNS |
+| 3 | Speedtest |
+| 4 | Dropbear Version |
+| 5 | Change Timezone |
+| 6 | Service Status |
+| 7 | **Diagnosa Koneksi** (ports, services, firewall, key files) |
+| 8 | Telegram Setup |
+| 9 | SlowDNS |
+| 10 | Cache / Log Cleaner |
+| 11 | Update Script |
+| 12 | Uninstall Script |
+
+If a VPN client cannot connect, run `menu` -> `5` -> `7` first: that screen shows
+which service is down or which port is not listening.
+
 ## Supported OS
 
 - Debian 13 (trixie) — x86_64 / aarch64
@@ -142,13 +178,13 @@ it. `--api-port 0` in the service disables the API entirely.
 ## Cache & Log Cleaner
 
 Runs automatically every day through `clean.timer`. To run it manually or toggle
-the timer: `menu` -> `5` (System) -> `9` (Cache / Log Cleaner). Tunables live in
+the timer: `menu` -> `5` (System) -> `10` (Cache / Log Cleaner). Tunables live in
 `/etc/ssh-only/clean.conf` (log retention, tmp age, backup retention, journal cap).
 
 ## Updating
 
 Once installed on a VPS you do not need to reinstall to get new versions. Open
-`menu` -> `5` (System) -> `10` (Update Script) and choose:
+`menu` -> `5` (System) -> `11` (Update Script) and choose:
 
 - **Check for update** — compares the installed revision with GitHub `main`;
   offers to update when a newer one exists.
