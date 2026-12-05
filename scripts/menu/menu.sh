@@ -2,22 +2,15 @@
 # ========================================================
 # Project: Nadia VPN SSH Only
 # Description: SSH Only Management System Main Menu
-# Developed for Debian 13 / Ubuntu 22.04 / 24.04
+# Supported: Debian 11/12/13 and Ubuntu 20.04/22.04/24.04/26.04
 # ========================================================
 
 [[ -f /usr/local/sbin/lib/db.sh ]] && . /usr/local/sbin/lib/db.sh && db_init 2>/dev/null
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 
-NC='\033[0m'
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-WHITE='\033[1;37m'
-PURPLE='\033[1;35m'
-LIGHT='\033[0;37m'
-BICyan='\033[1;96m'
-BIWhite='\033[1;97m'
+# Colours come from lib/common.sh (RED/GREEN/YELLOW/CYAN/WHITE). Only the two
+# that this file actually formats by hand are defined here; the rest were
+# unused leftovers that shellcheck flagged on every run.
 
 delall() {
     clear
@@ -107,6 +100,14 @@ resngx=$(svc_badge nginx)
 reshap=$(svc_badge haproxy)
 resovpn=$(svc_badge openvpn-server@server-tcp-1194)
 ressd=$(svc_badge slowdns)
+resdb=$(svc_badge dropbear)
+# HAProxy listening on 443 is what clients actually use for TLS; the unit can
+# be "active" while its binds failed, so the port itself is what gets shown.
+if ss -tlnH 2>/dev/null | grep -qE '[:.]443([[:space:]]|$)'; then
+  resport443="${GREEN}[ ON ]${NC}"
+else
+  resport443="${RED}[ OFF ]${NC}"
+fi
 
 DOMAIN=$(cat "$AS_DOMAIN_FILE" 2>/dev/null || echo "Not Set")
 up=$(uptime -p | sed 's/up //')
@@ -131,27 +132,34 @@ ui_kv "Traffic"  "$ttoday / $tyest / $tmon  (day/yest/mon)"
 ui_rule
 printf " ${WHITE}%-12s${NC} ${CYAN}:${NC} SSH Active ${GREEN}%s${NC}\n" "Accounts" "$ssh1"
 ui_rule
+# One service per line: the labels are already indented by lib/common.sh, so
+# they line up under the header like every other value on this screen.
 ui_label "SERVICES"
 ui_status "SSH + WS"  "$resshws"
+ui_status "Dropbear"  "$resdb"
 ui_status "Nginx"     "$resngx"
 ui_status "HAProxy"   "$reshap"
+ui_status "HAProxy 443" "$resport443"
 ui_status "OpenVPN"   "$resovpn"
 ui_status "SlowDNS"   "$ressd"
 ui_rule
-ui_label "ACCOUNT PANELS"
+ui_label "ACCOUNTS"
 ui_opt 1 "SSH / OpenVPN Panel"
 ui_opt 2 "Auto Bulk Create (SSH)"
 ui_opt 3 "Account Cleaner"
 ui_opt 4 "User Checker"
 ui_rule
-ui_label "SERVER & MAINTENANCE"
+ui_label "SERVER"
 ui_opt 5 "System Menu"
 ui_opt 6 "Backup / Restore"
 ui_opt 7 "Dropbear Manager"
 ui_opt 8 "Domain & Certificate"
+ui_rule
+ui_label "SERVICES & UPDATES"
 ui_opt 9 "SlowDNS (SSH over DNS)"
 ui_opt 00 "Banner SSH"
 ui_opt 10 "Update Script"
+ui_rule
 ui_opt x "Exit"
 ui_foot
 

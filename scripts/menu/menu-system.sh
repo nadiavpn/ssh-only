@@ -10,22 +10,31 @@
 menu_system() {
     clear
     ui_header "SYSTEM PANEL"
+    # Grouped so seventeen items stay readable: only the numbering is fixed
+    # (scripts refer to it), the order inside a group is what matters.
+    ui_label "SERVER"
     ui_opt 1  "Change Domain / Renew SSL"
     ui_opt 2  "Change DNS"
-    ui_opt 3  "Speedtest"
-    ui_opt 4  "Dropbear Version"
     ui_opt 5  "Change Timezone"
-    ui_opt 6  "Service Status"
-    ui_opt 7  "Diagnosa Koneksi"
     ui_opt 8  "Telegram Setup"
+    ui_rule
+    ui_label "SERVICES"
+    ui_opt 4  "Dropbear Version"
     ui_opt 9  "SlowDNS (SSH over DNS)"
-    ui_opt 10 "Cache / Log Cleaner"
-    ui_opt 11 "Update Script"
     ui_opt 12 "UDP Custom (ziVPN)"
     ui_opt 13 "Banner SSH"
-    ui_opt 14 "Reinstall Script"
     ui_opt 15 "Mesin WS / Wild HTTP"
+    ui_rule
+    ui_label "MAINTENANCE"
+    ui_opt 3  "Speedtest"
+    ui_opt 10 "Cache / Log Cleaner"
+    ui_opt 11 "Update Script"
+    ui_rule
+    ui_label "CHECK & RECOVERY"
+    ui_opt 6  "Service Status"
+    ui_opt 7  "Diagnosa Koneksi"
     ui_opt 16 "Security Hardening (fail2ban / root / squid)"
+    ui_opt 14 "Reinstall Script"
     ui_opt 17 "Uninstall Script"
     ui_rule
     ui_opt 0 "Back to Main Menu"

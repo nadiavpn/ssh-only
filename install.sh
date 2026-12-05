@@ -1082,8 +1082,31 @@ fi
 
 print_info "Obtaining SSL Certificates (Let's Encrypt)..."
 apt-get install -y socat lsof certbot >/dev/null 2>&1
-systemctl stop nginx >/dev/null 2>&1
-certbot certonly --standalone --preferred-challenges http --agree-tos --email "admin@${domain}" -d "$domain" --non-interactive --keep-until-expiring || true
+
+# Get the certificate through the running web server (webroot), NOT with
+# "--standalone": standalone wants port 80 for itself, and on this host
+# HAProxy owns 80 while nginx serves behind it. Stopping nginx does not free
+# 80, so standalone failed every time and the install silently fell back to a
+# self-signed certificate. /var/www/html/nadia is served by nginx and reached
+# through HAProxy's is_acme rule.
+mkdir -p /var/www/html/nadia/.well-known/acme-challenge
+LE_EMAIL="admin@${domain}"
+LE_OK=0
+if certbot certonly --webroot -w /var/www/html/nadia \
+     --preferred-challenges http --agree-tos --email "$LE_EMAIL" \
+     -d "$domain" --non-interactive --keep-until-expiring >/var/log/ssh-only-certbot.log 2>&1; then
+  LE_OK=1
+elif certbot certonly --webroot -w /var/www/html/nadia \
+     --preferred-challenges http --agree-tos --email "$LE_EMAIL" \
+     -d "$domain" -d "www.${domain}" --non-interactive --keep-until-expiring \
+     >>/var/log/ssh-only-certbot.log 2>&1; then
+  LE_OK=1
+fi
+if [[ "$LE_OK" -eq 1 ]]; then
+  print_success "Let's Encrypt certificate obtained."
+else
+  print_info "certbot did not finish; see /var/log/ssh-only-certbot.log"
+fi
 
 if [[ -f /etc/letsencrypt/live/$domain/fullchain.pem && -f /etc/letsencrypt/live/$domain/privkey.pem ]]; then
   cp "/etc/letsencrypt/live/$domain/fullchain.pem" /etc/ssh-only/xray.crt
@@ -1092,7 +1115,16 @@ if [[ -f /etc/letsencrypt/live/$domain/fullchain.pem && -f /etc/letsencrypt/live
   chmod 600 /etc/ssh-only/xray.key
   print_success "Let's Encrypt certificates issued."
 else
-  print_warn "Let's Encrypt failed for ${domain} (DNS/port 80 not ready?)."
+  print_warn "Let's Encrypt failed for ${domain} (DNS not pointing here yet?)."
+  print_info "Detail: tail -n 20 /var/log/ssh-only-certbot.log"
+  print_info "Needed: an A record for ${domain} -> this server, and port 80 reachable."
+  resolved=$(getent hosts "$domain" 2>/dev/null | awk '{print $1}' | head -1)
+  if [[ -z "$resolved" ]]; then
+    print_warn "${domain} does not resolve yet (no A record)."
+  else
+    myip=$(curl -s --max-time 5 ifconfig.me 2>/dev/null)
+    print_info "${domain} resolves to ${resolved}${myip:+, this server is ${myip}}."
+  fi
   print_info "Generating a self-signed certificate instead so TLS keeps working..."
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650     -keyout /etc/ssh-only/xray.key -out /etc/ssh-only/xray.crt     -subj "/C=ID/ST=Jakarta/L=Jakarta/O=ssh-only/CN=${domain}" >/dev/null 2>&1
   chmod 644 /etc/ssh-only/xray.crt
@@ -1222,7 +1254,22 @@ server {
         autoindex on;
     }
 
+    # ACME / Let's Encrypt validation. HAProxy sends
+    # /.well-known/acme-challenge/ here (its is_acme rule) and certbot --webroot
+    # writes into this directory. Without this location the challenge fell
+    # through to location / below, which had no root at all, so every
+    # validation answered 404 and no certificate could ever be issued.
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/html/nadia;
+        default_type "text/plain";
+        try_files \$uri =404;
+    }
+
     location / {
+        # Serve the site from its real document root. "root" was missing here,
+        # so try_files resolved \$uri against nginx's compiled-in default and
+        # both the landing page and the ACME files answered 404.
+        root /var/www/html/nadia;
         # Normal HTTP: serve the landing page (root of the site) or the file.
         try_files \$uri \$uri/ /index.html =404;
 
@@ -1302,6 +1349,20 @@ frontend http_in
     tcp-request inspect-delay 500ms
     acl is_acme req.payload(0,512)  -m sub /.well-known/acme-challenge/
     acl is_api  req.payload(0,1024) -m sub /api/
+
+    # KNOWN LIMITATION, verified on a live HAProxy 3.0.11: in TCP mode an
+    # unchained "tcp-request content accept" ends inspection for that
+    # connection, and haproxy also warns that a tcp-request rule seen after a
+    # use_backend rule is still processed first. Either way the rules below
+    # never win, so port 80 always lands on default_backend (the WS engine).
+    # Consequence: /.well-known/acme-challenge/ is answered by the WS engine
+    # with an empty 200, NOT by nginx, so a webroot certificate renewal must go
+    # through nginx's own port 81:
+    #   certbot certonly --webroot -w /var/www/html/nadia \
+    #     --http-01-port 81 -d <domain>
+    # (the first issue works with nginx stopped and certbot --standalone).
+    # Left as is on purpose: rewriting this routing is a change in what clients
+    # reach, so it needs a live test of WS/HTTP/TLS rather than a blind edit.
     tcp-request content accept if { req.len gt 0 }
     use_backend nginx_http if is_acme
     use_backend nginx_http if is_api
