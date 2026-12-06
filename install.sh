@@ -2070,6 +2070,17 @@ else
   print_warn "Xray not installed; retry from menu -> 16 -> 1."
 fi
 
+# --- NoobzVPN (TCP 2086, SSL 2087) ---
+# noobz-setup (scripts/noobz/noobz-setup.sh) downloads the pinned server
+# binary and checks its sha256, runs it unprivileged and without access to
+# 127.0.0.1, and gives it the panel's certificate. Optional like Xray.
+print_info "Installing NoobzVPN..."
+if /usr/local/sbin/noobz-setup install; then
+  print_success "NoobzVPN ready: accounts in menu 18."
+else
+  print_warn "NoobzVPN not installed; retry from menu -> 18 -> 10."
+fi
+
 # --- Squid Proxy (3128) ---
 # Customers use 3128 to reach the SSH services on THIS server (payloads).
 # squid-rules (scripts/system/squid-rules.sh) writes the rules: this server's

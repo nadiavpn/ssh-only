@@ -92,4 +92,7 @@ if systemctl is-active --quiet haproxy; then
 else
   ok "Certificate for ${domain} installed (HAProxy is not running)."
 fi
+# NoobzVPN serves TLS itself (its SSL port) and reads the certificate when
+# it starts: it is restarted, which reconnects its users only.
+[[ -x /usr/local/sbin/noobz-setup ]] && /usr/local/sbin/noobz-setup cert
 exit 0

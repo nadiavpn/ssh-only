@@ -335,7 +335,7 @@ EXEC_SOCK = os.environ.get("NADIA_API_EXEC", "/run/nadia-api-exec.sock")
 ASSETS = os.environ.get("NADIA_API_ASSETS", "/usr/local/share/nadia-api/swagger-ui")
 LISTEN = os.environ.get("NADIA_API_LISTEN", "")  # a Unix socket path, for tests
 CLIENT_HEADER = "X-Nadia-Client"
-VERSION = "1.0"
+VERSION = "1.1"
 MAX_BODY = 16384
 EXEC_TIMEOUT = 150
 FAIL_LIMIT, FAIL_WINDOW = 20, 600          # bad tokens per IP, seconds
@@ -627,6 +627,80 @@ def build_routes():
                     "xr-quota", proto, "*", kuota(get(b, "kuota")),
                     reset_bw(get(b, "reset_bw"))])(proto))
 
+    # ---- NoobzVPN: username + password, like SSH; quota like Xray.
+    N = "NoobzVPN"
+    nuser = {"username": "Username"}
+    route("POST", "/vps/noobzvpn", "Create Account", "Create NoobzVPN account",
+          "Creates a NoobzVPN account (NoobzVPN app: TCP and SSL ports). "
+          "`username` 3-16 characters. `expired` = days, `limitip` = devices "
+          "at once, `kuota` = GB; 0 = unlimited for both.",
+          body="models.NoobzInput", ok="models.Create_noobz")(
+        lambda pp, b: ["nz-create", user(get(b, "username")), password(get(b, "password")),
+                       limitip(get(b, "limitip")), days(get(b, "expired")),
+                       kuota(get(b, "kuota", False) if get(b, "kuota", False) is not None else 0)])
+    route("POST", "/vps/trialnoobzvpn", "Trial Account", "Create NoobzVPN trial account",
+          "A trial account with a random username and password. `timelimit`: "
+          "30m, 2h, 1d (at most 7d). Optional `limitip` (default 1) and `kuota` "
+          "in GB (default 0 = unlimited).",
+          body="models.TrialAccount", ok="models.Create_noobz")(
+        lambda pp, b: ["nz-trial", timelimit(get(b, "timelimit")),
+                       limitip(get(b, "limitip", False) if get(b, "limitip", False) is not None else 1),
+                       kuota(get(b, "kuota", False) if get(b, "kuota", False) is not None else 0)])
+    route("GET", "/vps/checkconfignoobzvpn/{username}", "Check Account", "Check NoobzVPN account",
+          "The account with its ports, expiry, traffic used and status "
+          "(`active`, `locked`, `quota`, `iplimit`, `expired`).",
+          params=nuser, ok="models.Create_noobz")(
+        lambda pp, b: ["nz-get", user(pp["username"])])
+    route("DELETE", "/vps/deletenoobzvpn/{username}", "Delete Account", "Delete NoobzVPN account",
+          "Deletes the account.", params=nuser)(
+        lambda pp, b: ["nz-delete", user(pp["username"])])
+    route("PATCH", "/vps/renewnoobzvpn/{username}/{expired}", "Renew Account",
+          "Renew NoobzVPN account",
+          "Adds `expired` days (from the current expiry, or from now if it has "
+          "passed). The traffic used is reset; send `kuota` (GB) in the body to "
+          "change the quota too. An account locked with the lock endpoint stays locked.",
+          body="models.RenewAccountInput", body_required=False,
+          params={"username": "Username", "expired": "Days to add (1-3650)"},
+          ok="models.RenewAccountStyle")(
+        lambda pp, b: ["nz-renew", user(pp["username"]), days(pp["expired"])]
+        + ([kuota(get(b, "kuota"))] if get(b, "kuota", False) is not None else []))
+    route("PATCH", "/vps/locknoobzvpn/{username}", "Lock Account", "Lock NoobzVPN account",
+          "The account stops working until it is unlocked.",
+          params=nuser, ok="models.LockandUnlocked")(
+        lambda pp, b: ["nz-lock", user(pp["username"])])
+    route("PATCH", "/vps/unlocknoobzvpn/{username}", "Unlock Account", "Unlock NoobzVPN account",
+          "Lifts any lock: the lock endpoint, the device limit or the quota (a "
+          "quota lock comes back within a minute unless the quota is raised or "
+          "the usage reset).",
+          params=nuser, ok="models.LockandUnlocked")(
+        lambda pp, b: ["nz-unlock", user(pp["username"])])
+    route("PATCH", "/vps/modifynoobzvpn", "Modify Account", "Change NoobzVPN password",
+          "`pass_uuid` is the new password.",
+          body="models.ModifyAccountInput", ok="models.Create_noobz")(
+        lambda pp, b: ["nz-modify", user(get(b, "username")), password(get(b, "pass_uuid"), "pass_uuid")])
+    route("POST", "/vps/changelimipnoobzvpn", "Change Limit IP", "Change NoobzVPN device limit",
+          "`limitip`: devices at once, 0 = unlimited. Too many devices lock the "
+          "account for 15 minutes.",
+          body="models.IPStyle", ok="models.FeaturesChangeStyle")(
+        lambda pp, b: ["nz-limitip", user(get(b, "username")), limitip(get(b, "limitip"))])
+    route("POST", "/vps/changelimipallnoobzvpn", "Change Limit IP",
+          "Change device limit of every NoobzVPN account",
+          "`limitip`: devices at once, 0 = unlimited.",
+          body="models.IPAllStyle", ok="models.FeaturesChangeStyle")(
+        lambda pp, b: ["nz-limitip", "*", limitip(get(b, "limitip"))])
+    route("POST", "/vps/changelimbwnoobzvpn", "Change Quota", "Change NoobzVPN quota",
+          "`kuota` in GB (0 = unlimited). `reset_bw`: \"yes\" sets the traffic "
+          "used back to 0. An account locked for its quota is unlocked when it is "
+          "under the new quota.",
+          body="models.BWStyle", ok="models.FeaturesChangeStyle")(
+        lambda pp, b: ["nz-quota", user(get(b, "username")), kuota(get(b, "kuota")),
+                       reset_bw(get(b, "reset_bw"))])
+    route("POST", "/vps/changelimbwallnoobzvpn", "Change Quota",
+          "Change quota of every NoobzVPN account",
+          "`kuota` in GB (0 = unlimited). `reset_bw`: \"yes\" sets the traffic used back to 0.",
+          body="models.BWAllStyle", ok="models.FeaturesChangeStyle")(
+        lambda pp, b: ["nz-quota", "*", kuota(get(b, "kuota")), reset_bw(get(b, "reset_bw"))])
+
 
 build_routes()
 
@@ -719,6 +793,24 @@ DEFINITIONS = {
         "payload": model({"ws": S()}),
         "link": model({"http_custom": S(), "ovpn_tcp": S(), "ovpn_udp": S()}),
         "slowdns": model({"ns": S(), "pubkey": S()})}),
+    "models.NoobzInput": model({
+        "username": S(ex="budi01", desc="3-16 characters: letters, numbers, _"),
+        "password": S(ex="rahasia123", desc=PASS_RULE),
+        "expired": S("integer", 30, "days"),
+        "limitip": S("integer", 2, "devices at once, 0 = unlimited"),
+        "kuota": S("integer", 100, "optional: GB, 0 = unlimited")},
+        ["username", "password", "expired", "limitip"]),
+    "models.NoobzData": model({
+        "hostname": S(ex="vpn.example.com"), "ip": S(ex="203.0.113.1"),
+        "ISP": S(ex="Example ISP"), "CITY": S(ex="Jakarta"),
+        "protocol": S(ex="noobzvpn"), "username": S(ex="budi01"), "password": S(ex="rahasia123"),
+        "expired": S(ex="2027-01-05"), "time": S(ex="14:30:00"), "timezone": S(ex="WIB"),
+        "expired_at": S("integer", 1799999999), "created_at": S("integer"),
+        "limitip": S("integer", 2, "devices at once"), "kuota": S("integer", 100, "GB, 0 = unlimited"),
+        "used": S(ex="1.25 GB"), "quota_bytes": S("integer"), "used_bytes": S("integer"),
+        "status": S(ex="active", desc="active, locked, quota, iplimit or expired"),
+        "port": model({"tcp": S(ex="2086"), "ssl": S(ex="2087")})}),
+    "models.Create_noobz": model({"meta": S(ref="models.Meta"), "data": S(ref="models.NoobzData")}),
     "models.Create_xray": model({"meta": S(ref="models.Meta"), "data": S(ref="models.Data")}),
     "models.SshVpnStyle": model({"meta": S(ref="models.Meta"), "data": S(ref="models.SshData")}),
     "models.Response": model({"meta": S(ref="models.Meta"), "data": S("object")}),
@@ -751,8 +843,8 @@ secret. Base URL: `https://<this host>/vps/` (or `http://`).
 
 **Units.** `expired` = days, `kuota` = GB, `limitip` = devices at once;
 0 means unlimited for `kuota` and `limitip`. Dates are in the server's time zone.
-The traffic quota applies to VMess, VLESS, Trojan and Shadowsocks; it is
-checked every minute.
+The traffic quota applies to VMess, VLESS, Trojan, Shadowsocks and NoobzVPN;
+it is checked every minute. NoobzVPN usernames are 3-16 characters.
 """
 
 

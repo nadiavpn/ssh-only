@@ -110,6 +110,9 @@ resudp=$(svc_badge zivpn)
 # Xray is optional (installed from menu 16): show it only once it exists.
 resxray=""
 [[ -f /etc/systemd/system/xray.service ]] && resxray=$(svc_badge xray)
+# NoobzVPN too (menu 18).
+resnz=""
+[[ -f /etc/systemd/system/noobzvpns.service ]] && resnz=$(svc_badge noobzvpns)
 xr_count() { local n; n=$(db_query "SELECT COUNT(*) FROM accounts WHERE protocol='$1' AND status='active';" 2>/dev/null); echo "${n:-0}"; }
 resdb=$(svc_badge dropbear)
 # HAProxy listening on 443 is what clients actually use for TLS; the unit can
@@ -181,19 +184,22 @@ opt() { printf '%b' " ${BICyan}$(printf '%-4s' "[$1]")${NC} $2"; }
 head3() { printf '%b' " ${BIWhite}$1${NC}"; }
 
 draw_landscape() {
-  local c1=38 c2=37 m1=26 m2=24 m3=24 osn s1 s2 xr api
+  local c1=38 c2=37 m1=26 m2=24 m3=24 osn s1 s2 xr api nz
   osn=$(. /etc/os-release 2>/dev/null && echo "${NAME} ${VERSION_ID}")
   # The SSH stack: Dropbear and the WS engine.
   if svc_active dropbear && svc_active ssh-ws; then s1="${GREEN}●${NC} SSH+WS"
   elif svc_active dropbear || svc_active ssh-ws; then s1="${YELLOW}●${NC} SSH+WS"
   else s1="${RED}●${NC} SSH+WS"; fi
-  # What clients reach on 443 is HAProxy's listener, not just the unit.
-  if ss -tlnH 2>/dev/null | grep -qE '[:.]443([[:space:]]|$)'; then s2="${GREEN}●${NC} Port 443"
-  else s2="${RED}●${NC} Port 443"; fi
+  # HAProxy: what clients reach on 443 is its listener, not just the unit.
+  if ! svc_active haproxy; then s2="${RED}●${NC} HAProxy"
+  elif ss -tlnH 2>/dev/null | grep -qE '[:.]443([[:space:]]|$)'; then s2="${GREEN}●${NC} HAProxy"
+  else s2="${YELLOW}●${NC} HAProxy"; fi
   xr="${YELLOW}●${NC} Xray (off)"
   [[ -n "$resxray" ]] && xr=$(dot xray "Xray")
   api="${YELLOW}●${NC} API (off)"
   [[ -f /etc/systemd/system/nadia-api.socket ]] && api=$(dot nadia-api.socket "Web API")
+  nz="${YELLOW}●${NC} Noobz (off)"
+  [[ -n "$resnz" ]] && nz=$(dot noobzvpns "NoobzVPN")
 
   clear
   bar "╭" "╮"
@@ -204,17 +210,17 @@ draw_landscape() {
   row $c1 "$(kv Domain "${GREEN}${DOMAIN}${NC}")" $c2 "$(kv Uptime "$up")"
   bar "├" "┤" "${c1}:┴"
   row $BOX_IN "$(kv Traffic "${ttoday} today  •  ${tyest} yesterday  •  ${tmon} month")"
-  row $BOX_IN "$(kv Account "SSH ${GREEN}${ssh1}${NC}  •  VMess ${GREEN}$(xr_count vmess)${NC}  •  VLESS ${GREEN}$(xr_count vless)${NC}  •  Trojan ${GREEN}$(xr_count trojan)${NC}  •  SS ${GREEN}$(xr_count shadowsocks)${NC}")"
+  row $BOX_IN "$(kv Account "SSH ${GREEN}${ssh1}${NC}  •  VMess ${GREEN}$(xr_count vmess)${NC}  •  VLESS ${GREEN}$(xr_count vless)${NC}  •  Trojan ${GREEN}$(xr_count trojan)${NC}  •  SS ${GREEN}$(xr_count shadowsocks)${NC}  •  Noobz ${GREEN}$(xr_count noobzvpn)${NC}")"
   bar "├" "┤"
-  row $BOX_IN " $(fit "$s1" 14) $(fit "$(dot dropbear Dropbear)" 14) $(fit "$(dot nginx Nginx)" 14) $(fit "$(dot haproxy HAProxy)" 14) $(fit "$s2" 14)"
-  row $BOX_IN " $(fit "$(dot openvpn-server@server-tcp-1194 OpenVPN)" 14) $(fit "$(dot slowdns SlowDNS)" 14) $(fit "$(dot zivpn ZiVPN)" 14) $(fit "$xr" 14) $(fit "$api" 14)"
+  row $BOX_IN " $(fit "$s1" 14) $(fit "$(dot dropbear Dropbear)" 14) $(fit "$(dot nginx Nginx)" 14) $(fit "$s2" 14) $(fit "$(dot openvpn-server@server-tcp-1194 OpenVPN)" 14)"
+  row $BOX_IN " $(fit "$(dot slowdns SlowDNS)" 14) $(fit "$(dot zivpn ZiVPN)" 14) $(fit "$xr" 14) $(fit "$nz" 14) $(fit "$api" 14)"
   bar "├" "┤" "${m1}:┬" "$(( m1 + 1 + m2 )):┬"
   row $m1 "$(head3 "ACCOUNTS")"               $m2 "$(head3 "XRAY")"                 $m3 "$(head3 "SERVER")"
   row $m1 "$(opt 1 "SSH • UDP • SlowDNS")"    $m2 "$(opt 12 "VMess")"               $m3 "$(opt 5 "System Menu")"
   row $m1 "$(opt 2 "Bulk Create SSH")"        $m2 "$(opt 13 "VLESS")"               $m3 "$(opt 6 "Backup / Restore")"
   row $m1 "$(opt 3 "Account Cleaner")"        $m2 "$(opt 14 "Trojan")"              $m3 "$(opt 7 "Dropbear Manager")"
   row $m1 "$(opt 4 "User Checker")"           $m2 "$(opt 15 "Shadowsocks")"         $m3 "$(opt 8 "Domain & Cert")"
-  row $m1 ""                                  $m2 "$(opt 16 "Xray Settings")"       $m3 "$(opt 17 "Website API")"
+  row $m1 "$(opt 18 "NoobzVPN")"             $m2 "$(opt 16 "Xray Settings")"       $m3 "$(opt 17 "Website API")"
   bar "├" "┤" "${m1}:┴" "$(( m1 + 1 + m2 )):┴"
   row $BOX_IN "$(opt 9 "SlowDNS")  $(opt 11 "ZiVPN")  $(opt 00 "Banner")  $(opt 10 "Update")  $(opt x "Exit")"
   bar "╰" "╯"
@@ -236,6 +242,7 @@ draw_portrait() {
     printf " ${WHITE}%-12s${NC} ${CYAN}:${NC} VMess ${GREEN}%s${NC} • VLESS ${GREEN}%s${NC} • Trojan ${GREEN}%s${NC} • SS ${GREEN}%s${NC}\n" \
       "Xray" "$(xr_count vmess)" "$(xr_count vless)" "$(xr_count trojan)" "$(xr_count shadowsocks)"
   fi
+  [[ -n "$resnz" ]] && printf " ${WHITE}%-12s${NC} ${CYAN}:${NC} ${GREEN}%s${NC} active\n" "NoobzVPN" "$(xr_count noobzvpn)"
   ui_rule
   # One service per line: the labels are already indented by lib/common.sh, so
   # they line up under the header like every other value on this screen.
@@ -249,12 +256,14 @@ draw_portrait() {
   ui_status "SlowDNS"   "$ressd"
   ui_status "UDP ZiVPN" "$resudp"
   [[ -n "$resxray" ]] && ui_status "Xray" "$resxray"
+  [[ -n "$resnz" ]] && ui_status "NoobzVPN" "$resnz"
   ui_rule
   ui_label "ACCOUNTS"
   ui_opt 1 "SSH • UDP • SlowDNS Panel"
   ui_opt 2 "Auto Bulk Create (SSH)"
   ui_opt 3 "Account Cleaner"
   ui_opt 4 "User Checker"
+  ui_opt 18 "NoobzVPN"
   ui_rule
   ui_label "XRAY (WS • REALITY • SLOWDNS)"
   ui_opt 12 "VMess"
@@ -315,6 +324,7 @@ case $mm in
 15) clear ; menu-xray shadowsocks ;;
 16) clear ; menu-xray settings ;;
 17) clear ; menu-api ;;
+18) clear ; menu-noobz ;;
 x|X) clear ; exit 0 ;;
 00) clear ; run_cc ; menu-banner ;;
 10) clear ; run_cc ; menu-update ;;

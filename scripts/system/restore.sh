@@ -10,6 +10,7 @@
 # that run as root, so anything that is not plain data is refused.
 # ========================================================
 . /usr/local/sbin/lib/xray.sh
+. /usr/local/sbin/lib/noobz.sh
 
 require_root
 
@@ -224,6 +225,11 @@ zivpn_sync
 if xr_installed; then
   xr_sync || warn "Xray config not rebuilt; run: xray-sync"
   /usr/local/sbin/haproxy-cfg >/dev/null || warn "HAProxy config not rebuilt; run: haproxy-cfg"
+fi
+# NoobzVPN keeps its own user list: rebuilt from the restored database
+# (the traffic used starts again from 0 there).
+if nz_installed; then
+  nz_sync || warn "NoobzVPN accounts not rebuilt; run: noobz-sync"
 fi
 
 line

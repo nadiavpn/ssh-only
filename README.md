@@ -37,6 +37,7 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   goes to nginx too, so certificates are issued and renewed without stopping
   anything.
 - **Xray (VMess, VLESS, Trojan, Shadowsocks)**: separate accounts per protocol, each with its own expiry and Limit IP (menu 12-15). WebSocket on every HAProxy port with any path that contains the protocol name (custom path), any Host/SNI (bug host) and an optional payload request first; REALITY on 443 for VLESS, Trojan and VMess; VLESS/Trojan/VMess over SlowDNS. See [Xray](#xray-vmess-vless-trojan-shadowsocks).
+- **NoobzVPN**: accounts for the NoobzVPN app (menu 18) on TCP 2086 and SSL 2087, with expiry, device limit, quota, lock and trial, also in the website API. See [NoobzVPN](#noobzvpn).
 - **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass. One SSH account covers every transport: OpenSSH, Dropbear, WS/TLS, SlowDNS (forwards to Dropbear), BadVPN UDPGW and ZiVPN (same password).
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
 - **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`), auto-expire daemon (`auto-expire`).
@@ -163,6 +164,7 @@ Download the client binary for your users via menu -> `7`.
 | Xray WS (VMess/VLESS/Trojan/SS) | 443, 447, 8443, 2083 (TLS); 80, 8080, 2082, 8880 |
 | Xray REALITY (VLESS/Trojan/VMess) | 443 (split by SNI before TLS) |
 | Xray internal | 10001-10007, 10443 (Xray), 10022, 10080, 10444 (HAProxy); 127.0.0.1 only |
+| NoobzVPN | 2086 (TCP), 2087 (SSL); changeable in menu 18 -> 11 |
 
 Not yet included (needs its own component): OHP (9080/9088).
 
@@ -217,6 +219,7 @@ Main menu:
 | 15 | Shadowsocks |
 | 16 | Xray Settings (install / repair, REALITY SNI, status) |
 | 17 | Website API (install, token, allowed IPs) |
+| 18 | NoobzVPN (accounts, install, ports) |
 | 00 | Banner SSH (/etc/issue.net) |
 | 10 | Update Script (same as System -> 11) |
 
@@ -397,12 +400,50 @@ unlocked; a renewal keeps it locked); `quota`; `iplimit` (15 minutes);
 Customers cannot reach this server's local services through Xray: private and
 loopback addresses are blocked in Xray's routing.
 
+## NoobzVPN
+
+Accounts for the NoobzVPN app (Play Store, `com.noobz.id.noobzvpn`), in
+menu 18. The server is NoobzVPN-Server 3.3.1-b by Noobz-ID: a proprietary
+binary from `github.com/noobz-id/noobzvpns`, pinned to the release commit
+and its sha256 (`noobz-setup` refuses any other download).
+
+- **Ports**: 2086 TCP (plain) and 2087 SSL (TLS), on IPv4 and IPv6. It
+  cannot share 80/443 behind HAProxy: its handshake looks like any WebSocket
+  upgrade, so nothing tells it apart from SSH WS. Change them in
+  menu 18 -> 11 (`noobz-setup ports TCP SSL`); customers then change the port
+  in the app.
+- **Certificate**: the panel's (Let's Encrypt once installed). `cert-deploy`
+  copies each renewal in and restarts NoobzVPN, which reconnects its users
+  only. The key pair shipped in NoobzVPN's repository is never used: its
+  private key is public.
+- **Isolation**: it runs as the user `noobzvpns` with a sandboxed unit, and
+  may not connect to 127.0.0.1, link-local or multicast addresses
+  (`IPAddressDeny`), so a customer cannot reach this server's local services
+  through it.
+- **Accounts** live in the panel database (protocol `noobzvpn`), like Xray.
+  `noobz-sync` makes NoobzVPN's own list (`/etc/noobzvpns/db_user.json`)
+  match it, so manage them in the menu or the API only: a NoobzVPN user made
+  with `noobzvpns add` by hand is removed at the next sync. Usernames are
+  3-16 characters (NoobzVPN's limit).
+- **Expiry**: checked every minute by `xp-noobz` (from `expire-all`); an
+  expired account is blocked in NoobzVPN.
+- **Device limit** (Limit IP in the API): NoobzVPN counts devices itself and
+  blocks an account that has too many. The panel turns that block into a
+  15-minute lock, then lifts it, like Xray's Limit IP.
+- **Quota**: NoobzVPN stops an account at its bandwidth limit (the quota in
+  GB); its traffic counter is copied into the panel every minute. Renewing,
+  raising the quota or resetting the usage makes the account work again.
+- **Restarts**: account changes never restart NoobzVPN. It restarts only for
+  a new binary, config, port or certificate, which reconnects NoobzVPN users
+  and nobody else.
+
 ## Website API (`/vps/`)
 
 An HTTP API for selling accounts from your own website, with the same paths
 and fields as the Potato Tunneling API (`/vps/sshvpn`, `/vps/vmessall`,
 `/vps/checkconfigvless/{username}`, `/vps/renewtrojan/{username}/{expired}`,
-...), plus Shadowsocks (`/vps/shadowsocksall`, ...) and `/vps/info`.
+...), plus Shadowsocks (`/vps/shadowsocksall`, ...), NoobzVPN (`/vps/noobzvpn`,
+`/vps/trialnoobzvpn`, `/vps/checkconfignoobzvpn/{username}`, ...) and `/vps/info`.
 
 Install it from `menu` -> `17` -> `1`, then add your website server's IP
 (`17` -> `4`). Documentation with every endpoint (Swagger UI, try-it-out):

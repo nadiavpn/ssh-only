@@ -37,7 +37,7 @@ fi
 
 echo "[1/8] Stopping and disabling services..."
 SERVICES=(
-    haproxy nginx dropbear ssh-ws slowdns badvpn zivpn squid xray
+    haproxy nginx dropbear ssh-ws slowdns badvpn zivpn squid xray noobzvpns
     autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
     ssh-guard.timer
     nadia-api.service nadia-api.socket nadia-api-exec.socket
@@ -55,6 +55,7 @@ rm -f /etc/systemd/system/slowdns.service
 rm -f /etc/systemd/system/badvpn.service
 rm -f /etc/systemd/system/zivpn.service
 rm -f /etc/systemd/system/xray.service
+rm -f /etc/systemd/system/noobzvpns.service
 rm -f /etc/systemd/system/nadia-api.socket /etc/systemd/system/nadia-api.service \
       /etc/systemd/system/nadia-api-exec.socket /etc/systemd/system/nadia-api-exec@.service
 rm -f /etc/systemd/system/dropbear.service
@@ -119,6 +120,11 @@ rm -f /usr/local/bin/xray
 rm -rf /usr/local/share/xray /usr/local/etc/xray /var/log/xray
 rm -f /etc/logrotate.d/xray
 getent passwd xray >/dev/null && userdel xray 2>/dev/null
+# NoobzVPN (noobz-setup): binary, config, its users list and system user.
+rm -f /usr/local/bin/noobzvpns
+rm -rf /etc/noobzvpns
+getent passwd noobzvpns >/dev/null && userdel noobzvpns 2>/dev/null
+getent group noobzvpns >/dev/null && groupdel noobzvpns 2>/dev/null
 # Website API (api-setup): server, Swagger UI, token and allowed IPs.
 rm -rf /usr/local/lib/nadia-api /usr/local/share/nadia-api /etc/nadia-api
 getent passwd nadia-api >/dev/null && userdel nadia-api 2>/dev/null
@@ -133,7 +139,8 @@ for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall menu-udpcustom menu-banner menu-wildhttp menu-hardening diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall \
     cek-user cert-deploy expire-all net-guard zivpn-sync squid-rules \
     haproxy-cfg menu-xray xray-setup xray-sync xp-xray limit-ip-xray quota-xray \
-    api-setup api-exec menu-api; do
+    api-setup api-exec menu-api \
+    menu-noobz noobz-setup noobz-sync xp-noobz; do
     rm -f "/usr/local/sbin/$cmd"
 done
 

@@ -6,6 +6,7 @@
 # Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
 . /usr/local/sbin/lib/xray.sh
+. /usr/local/sbin/lib/noobz.sh
 
 db_init
 domain=$(get_domain)
@@ -30,6 +31,8 @@ while IFS='|' read -r proto secret iplim qb exp status; do
     ssh_print_cli "$user" "$secret" "$iplim" "$exp" "SSH ACCOUNT ($status)"
   elif xr_proto_ok "$proto"; then
     xr_print_cli "$proto" "$user" "$secret" "$iplim" "$exp" "$(xr_label "$proto" | tr a-z A-Z) ACCOUNT ($status)"
+  elif nz_proto_ok "$proto"; then
+    nz_print_cli "$user" "$secret" "$iplim" "$exp" "NOOBZVPN ACCOUNT ($status)" "$(( ${qb:-0} / NZ_GB ))"
   fi
 done < <(db_query "SELECT protocol, secret, limit_ip, quota_bytes,
                           datetime(expired_at,'unixepoch','localtime'), status

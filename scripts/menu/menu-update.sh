@@ -160,6 +160,8 @@ do_update() {
   # The website API's server code lives inside api-setup: write the new one
   # (nothing happens when the API is not installed).
   [[ -x /usr/local/sbin/api-setup ]] && /usr/local/sbin/api-setup refresh >/dev/null 2>&1
+  # NoobzVPN, when installed: restarted only if its config or unit changed.
+  [[ -x /usr/local/sbin/noobz-setup ]] && /usr/local/sbin/noobz-setup refresh >/dev/null 2>&1
   ok "Done."
   echo ""
   warn "Returning to the update menu to use the new version."

@@ -17,6 +17,7 @@
 # side sends. Accounts are changed through the same library functions as
 # the menu (locking, rollback, ZiVPN and Xray sync).
 . "${NADIA_LIB:-/usr/local/sbin/lib}/xray.sh"
+. "${NADIA_LIB:-/usr/local/sbin/lib}/noobz.sh"
 require_root >/dev/null || exit 1
 export AS_ACTOR="api"
 # err/ok/warn print colours; the messages go into JSON here.
@@ -63,6 +64,8 @@ need_ip()    { [[ "$1" =~ ^[0-9]{1,4}$ ]] || fail 400 "limitip must be a number,
 need_gb()    { [[ "$1" =~ ^[0-9]{1,6}$ ]] || fail 400 "kuota must be a number of GB, 0-999999 (0 = unlimited)"; }
 need_proto() { xr_proto_ok "$1" || fail 400 "unknown protocol"; }
 need_xray()  { xr_installed || fail 503 "Xray is not installed on this server"; }
+need_nz()    { nz_installed || fail 503 "NoobzVPN is not installed on this server"; }
+need_nzuser() { nz_valid_username "$1" || fail 400 "invalid username (NoobzVPN: 3-16 characters: letters, numbers, _)"; }
 # Trial length ("30m", "2h", "1d") -> SECS. Sets a variable instead of
 # printing: fail() must run in this shell, not in a $( ) subshell.
 need_trial() {
@@ -173,6 +176,18 @@ xr_json() {
        else {reality: {sni: $sni, publickey: $pbk, shortid: $sid,
                        flow: (if $proto == "vless" then "xtls-rprx-vision" else "" end)}} end)
   ' <<<"$b"
+}
+
+nz_json() {
+  local user="$1" b
+  b=$(base_json "$NZ_PROTO" "$user") || return 1
+  jq -c --arg tcp "$(nz_port_tcp)" --arg ssl "$(nz_port_ssl)" --argjson gb "$NZ_GB" '
+    .password = .secret | del(.secret) + {
+      protocol: "noobzvpn",
+      kuota: ((.quota_bytes / $gb) | floor),
+      used: (.used_bytes / $gb * 100 | floor / 100 | tostring + " GB"),
+      port: {tcp: $tcp, ssl: $ssl}
+    }' <<<"$b"
 }
 
 renew_json() {  # PROTO USER EPOCH
@@ -346,12 +361,82 @@ case "$act" in
     reply 200 "quota changed" "$(jq -c --arg u "${A[2]}" '{username: $u} + .' <<<"$d")"
     ;;
 
+  # ---------------- NOOBZVPN ----------------
+  nz-create)    # USER PASS LIMITIP DAYS GB
+    need_nz; need_nzuser "${A[1]}"; need_ip "${A[3]}"; need_days "${A[4]}"; need_gb "${A[5]:-0}"
+    valid_password "${A[2]}" || fail 400 "password must be ${PASSWORD_RULE}"
+    days=$(( 10#${A[4]} ))
+    run_lib nz_create_at "$NZ_PROTO" "${A[1]}" "${A[2]}" "${A[3]}" "$(( $(date +%s) + days * 86400 ))" \
+      "ip=$(( 10#${A[3]} )) days=${days} quota=$(( 10#${A[5]:-0} ))GB" "${A[5]:-0}"
+    answer 200 "account created" nz_json "${A[1]}"
+    ;;
+  nz-trial)     # DURATION LIMITIP GB
+    need_nz; need_trial "${A[1]}"; need_ip "${A[2]}"; need_gb "${A[3]}"
+    for _ in 1 2 3 4 5; do
+      user="trial$(gen_pass 6)"
+      nz_user_taken "$user" || break
+    done
+    run_lib nz_create_at "$NZ_PROTO" "$user" "$(gen_pass 10)" "${A[2]}" \
+      "$(( $(date +%s) + SECS ))" "trial ${A[1]}" "${A[3]}"
+    answer 200 "trial account created" nz_json "$user"
+    ;;
+  nz-get)       # USER
+    need_nzuser "${A[1]}"
+    answer 200 "account found" nz_json "${A[1]}"
+    ;;
+  nz-delete)    # USER
+    need_nzuser "${A[1]}"
+    run_lib nz_delete "$NZ_PROTO" "${A[1]}"
+    reply 200 "account deleted" "$(jq -nc --arg u "${A[1]}" '{username: $u}')"
+    ;;
+  nz-renew)     # USER DAYS [GB]
+    need_nzuser "${A[1]}"; need_days "${A[2]}"
+    [[ -z "${A[3]:-}" ]] || need_gb "${A[3]}"
+    run_lib nz_renew "$NZ_PROTO" "${A[1]}" "${A[2]}" "${A[3]:-}"
+    new=$(grep -E '^[0-9]+$' <<<"$OUT" | tail -1); [[ -n "$new" ]] || fail 500 "renewal result unknown"
+    answer 200 "account renewed" renew_json "$NZ_PROTO" "${A[1]}" "$new"
+    ;;
+  nz-lock)      # USER
+    need_nzuser "${A[1]}"
+    run_lib nz_lock "$NZ_PROTO" "${A[1]}"
+    answer 200 "account locked" status_json "$NZ_PROTO" "${A[1]}"
+    ;;
+  nz-unlock)    # USER
+    need_nzuser "${A[1]}"
+    run_lib nz_unlock "$NZ_PROTO" "${A[1]}"
+    answer 200 "account unlocked" status_json "$NZ_PROTO" "${A[1]}"
+    ;;
+  nz-modify)    # USER PASS
+    need_nzuser "${A[1]}"
+    valid_password "${A[2]:-}" || fail 400 "pass_uuid must be ${PASSWORD_RULE}"
+    run_lib nz_set_secret "$NZ_PROTO" "${A[1]}" "${A[2]}"
+    answer 200 "password changed" nz_json "${A[1]}"
+    ;;
+  nz-limitip)   # USER|* N
+    [[ "${A[1]}" == "*" ]] || need_nzuser "${A[1]}"; need_ip "${A[2]}"
+    run_lib nz_set_limitip "$NZ_PROTO" "${A[1]}" "${A[2]}"
+    if [[ "${A[1]}" == "*" ]]; then
+      reply 200 "device limit changed for every NoobzVPN account" "$(jq -nc --arg n "${A[2]}" '{limitip: ($n | tonumber)}')"
+    fi
+    reply 200 "device limit changed" "$(jq -nc --arg u "${A[1]}" --arg n "${A[2]}" '{username: $u, limitip: ($n | tonumber)}')"
+    ;;
+  nz-quota)     # USER|* GB yes|no
+    [[ "${A[1]}" == "*" ]] || need_nzuser "${A[1]}"; need_gb "${A[2]}"
+    [[ "${A[3]:-}" == yes || "${A[3]:-}" == no ]] || fail 400 "reset_bw must be \"yes\" or \"no\""
+    run_lib nz_set_quota "$NZ_PROTO" "${A[1]}" "${A[2]}" "${A[3]}"
+    d=$(jq -nc --arg n "${A[2]}" --arg r "${A[3]}" '{kuota: ($n | tonumber), reset_bw: $r}')
+    if [[ "${A[1]}" == "*" ]]; then
+      reply 200 "quota changed for every NoobzVPN account" "$d"
+    fi
+    reply 200 "quota changed" "$(jq -c --arg u "${A[1]}" '{username: $u} + .' <<<"$d")"
+    ;;
+
   # ---------------- SERVER ----------------
   info)
     j=$(jq -nc --arg d "$(get_domain)" --arg ip "$(get_ip)" --argjson g "$(geo)" \
-          --arg x "$(xr_installed && echo 1)" --arg tz "$(date +%Z)" '
+          --arg x "$(xr_installed && echo 1)" --arg n "$(nz_installed && echo 1)" --arg tz "$(date +%Z)" '
           {hostname: $d, ip: $ip, ISP: $g.isp, CITY: $g.city, region: $g.region, country: $g.country,
-           timezone: $tz, services: {ssh: true, xray: ($x == "1")}}') || fail 500 "internal error"
+           timezone: $tz, services: {ssh: true, xray: ($x == "1"), noobzvpn: ($n == "1")}}') || fail 500 "internal error"
     reply 200 "server info" "$j"
     ;;
   *)
