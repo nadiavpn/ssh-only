@@ -170,6 +170,11 @@ elif mode == "overlap":
     with open(sys.argv[2]) as f:
         prot = [x for x in (parse(l.split("#")[0]) for l in f) if x is not None]
     sys.exit(0 if n is not None and any(n.version == x.version and n.overlaps(x) for x in prot) else 1)
+elif mode == "net64":
+    # argv[2] an IPv6 address -> its /64 (nothing for anything else)
+    n = parse(sys.argv[2])
+    if n is not None and n.version == 6 and n.prefixlen == 128:
+        print(ipaddress.ip_network(f"{n.network_address}/64", strict=False))
 elif mode == "exact":
     # exit 0 when argv[2] is an address, or a network with no host bits set
     try:
@@ -263,8 +268,8 @@ table inet ${TABLE} {
     ip saddr @net4 counter drop
     ip6 saddr @ban6 counter drop
     ip6 saddr @net6 counter drop
-    ip saddr @sban4 tcp dport @sshports counter drop
-    ip6 saddr @sban6 tcp dport @sshports counter drop
+    ip saddr @sban4 tcp dport @sshports ct state new counter drop
+    ip6 saddr @sban6 tcp dport @sshports ct state new counter drop
 EOF
   if (( CFG[FLOOD] )); then
     cat <<EOF
@@ -294,6 +299,11 @@ saved_elements() {
     [[ "$exp" =~ ^[0-9]{1,12}$ ]] || continue
     read -r fam addr glob plen < <(ipy norm "$a") || continue
     [[ -n "$fam" ]] || continue
+    # An automatic IPv6 ban saved by an older version names one address:
+    # banned as its /64, as now (one address in the set would block that).
+    if [[ "${src:-}" == auto && "$fam" == 6 ]]; then
+      addr=$(ipy net64 "$addr"); [[ -n "$addr" ]] || continue; fam=6n
+    fi
     set=$(set_of "$fam" "${src:-manual}"); [[ -n "$set" ]] || continue
     if (( exp == 0 )); then
       echo "add element inet ${TABLE} ${set} { ${addr} }"
@@ -314,15 +324,23 @@ set_of() {
   fi
 }
 # Every set an address or network of FAMILY may be in.
-sets_for() { case "$1" in 4) echo ban4 sban4 ;; 6) echo ban6 sban6 ;; 4n) echo net4 ;; 6n) echo net6 sban6 ;; esac; }
+sets_for() { case "$1" in 4) echo ban4 sban4 net4 ;; 6) echo ban6 sban6 net6 ;; 4n) echo net4 ;; 6n) echo net6 sban6 ;; esac; }
 
-# The ports an automatic ban closes: where OpenSSH and Dropbear listen.
+# The ports an automatic ban closes: OpenSSH's and Dropbear's, from their
+# configuration (at boot they may not listen yet) and from what listens
+# now, and always 22. One transaction: the set is never empty.
+ssh_ports() {
+  {
+    echo 22
+    sshd -T 2>/dev/null | awk '$1 == "port" {print $2}'
+    grep -h '^ExecStart=.*dropbear' /etc/systemd/system/dropbear.service 2>/dev/null \
+      | grep -oE '(^| )-p +[^ ]+' | awk '{ n = split($NF, p, ":"); print p[n] }'
+    ss -Htlnp 2>/dev/null | awk '/"(sshd|dropbear)"/ { n = split($4, p, ":"); print p[n] }'
+  } | awk '/^[0-9]+$/ && $1 > 0 && $1 < 65536' | sort -un | paste -sd, -
+}
 ssh_ports_elements() {
-  local ports
-  ports=$(ss -Htlnp 2>/dev/null | awk '/"(sshd|dropbear)"/ { n = split($4, p, ":"); if (p[n] ~ /^[0-9]+$/) print p[n] }' \
-            | sort -un | paste -sd, -)
   echo "flush set inet ${TABLE} sshports"
-  echo "add element inet ${TABLE} sshports { ${ports:-22} }"
+  echo "add element inet ${TABLE} sshports { $(ssh_ports) }"
 }
 
 # Admin addresses: logged in as root now (who), or a root login in the last
@@ -489,8 +507,13 @@ ban_addr() {
   local fam="$1" addr="$2" min="$3" src="$4" set exp=0 s
   set=$(set_of "$fam" "$src"); [[ -n "$set" ]] || return 1
   table_loaded || apply || return 1
-  # One ban per address: a manual ban replaces an automatic one and back.
-  for s in $(sets_for "$fam"); do nft delete element inet "$TABLE" "$s" "{ ${addr} }" 2>/dev/null; done
+  # A manual ban replaces an automatic one; an automatic ban never touches
+  # a manual one (the scan skips what any ban covers already).
+  if [[ "$src" == auto ]]; then
+    nft delete element inet "$TABLE" "$set" "{ ${addr} }" 2>/dev/null
+  else
+    for s in $(sets_for "$fam"); do nft delete element inet "$TABLE" "$s" "{ ${addr} }" 2>/dev/null; done
+  fi
   if (( min > 0 )); then
     nft add element inet "$TABLE" "$set" "{ ${addr} timeout $(( min * 60 ))s }" || return 1
     exp=$(( $(date +%s) + min * 60 ))
@@ -498,7 +521,7 @@ ban_addr() {
     nft add element inet "$TABLE" "$set" "{ ${addr} }" || return 1
   fi
   state_put "$addr" "${addr} ${exp} ${src}"
-  [[ "$fam" == 4 || "$fam" == 6 || "$src" == auto ]] && since_put "$addr"
+  since_put "$addr"
   return 0
 }
 
@@ -544,14 +567,25 @@ do_unban() {
   if table_loaded; then
     for s in $(sets_for "$fam"); do nft delete element inet "$TABLE" "$s" "{ ${addr} }" 2>/dev/null; done
   fi
-  state_put "$addr"
-  [[ "$fam" == 4 || "$fam" == 6 || "$fam" == 6n ]] && since_put "$addr"
-  # Forgiven: a later automatic ban starts again at BAN_MIN.
-  if [[ -f "$HIST" ]] && awk -v a="$addr" '$1 == a {f = 1} END {exit !f}' "$HIST"; then
-    awk -v a="$addr" '$1 != a' "$HIST" >"${HIST}.new" && chmod 600 "${HIST}.new" && mv -f "${HIST}.new" "$HIST"
+  local keys="$addr" k n64=""
+  # A customer reports their own IPv6 address; automatic bans hold its /64.
+  if [[ "$fam" == 6 ]]; then
+    n64=$(ipy net64 "$addr")
+    if [[ -n "$n64" ]]; then
+      keys+=" ${n64}"
+      table_loaded && nft delete element inet "$TABLE" sban6 "{ ${n64} }" 2>/dev/null
+    fi
   fi
-  logger -t ip-ban -p auth.notice "unbanned ${addr}"
-  ok "${addr} unbanned."
+  for k in $keys; do
+    state_put "$k"
+    since_put "$k"
+    # Forgiven: a later automatic ban starts again at BAN_MIN.
+    if [[ -f "$HIST" ]] && awk -v a="$k" '$1 == a {f = 1} END {exit !f}' "$HIST"; then
+      awk -v a="$k" '$1 != a' "$HIST" >"${HIST}.new" && chmod 600 "${HIST}.new" && mv -f "${HIST}.new" "$HIST"
+    fi
+  done
+  logger -t ip-ban -p auth.notice "unbanned ${addr}${n64:+ (and ${n64})}"
+  ok "${addr} unbanned${n64:+ (and its network ${n64})}."
 }
 
 # "ADDR LEFT SOURCE": LEFT in seconds, or "perm". From the kernel (the
@@ -565,15 +599,16 @@ do_list() {
   fi
   local s
   for s in ban4 ban6 net4 net6 sban4 sban6; do
-    nft -j list set inet "$TABLE" "$s" 2>/dev/null | jq -r '
+    nft -j list set inet "$TABLE" "$s" 2>/dev/null | jq -r --arg s "$s" '
       .nftables[] | select(.set) | .set.elem[]? |
-      if type == "object" and has("elem") then
+      (if type == "object" and has("elem") then
         (.elem.val | if type == "object" then "\(.prefix.addr)/\(.prefix.len)" else tostring end)
           + " " + (if (.elem.expires // 0) > 0 then (.elem.expires | tostring) else "perm" end)
       elif type == "object" and has("prefix") then "\(.prefix.addr)/\(.prefix.len) perm"
-      else "\(.) perm" end'
-  done | while read -r a exp; do
-    echo "${a} ${exp} ${srcof[$a]:-manual}"
+      else "\(.) perm" end) + " " + $s'
+  done | while read -r a exp s; do
+    # The SSH-only sets hold automatic bans only, the others manual ones.
+    if [[ "$s" == sban* ]]; then echo "${a} ${exp} auto"; else echo "${a} ${exp} ${srcof[$a]:-manual}"; fi
   done
 }
 
@@ -701,20 +736,26 @@ do_scan() {
   fi
   (( CFG[AUTO] )) || return 0
   (( dry )) || table_loaded || apply || return 1
+  # The SSH ports as they are now (a port changed in a menu, or the table
+  # was loaded at boot before the daemons): one cheap transaction.
+  (( dry )) || ssh_ports_elements | nft -f - 2>/dev/null
   trusted_refresh
   local cand
   cand=$(failures | ipy events <(protected) "$SINCE" | awk -v m="${CFG[MAX_TRIES]}" '$2 >= m')
   [[ -n "$cand" ]] || return 0
-  # The SSH ports as they are now (a port changed in a menu since).
-  (( dry )) || ssh_ports_elements | nft -f - 2>/dev/null
-  local a n fam addr glob plen min set
+  local a n fam addr glob plen min set s covered
   while read -r a n; do
     [[ -n "$a" ]] || continue
     read -r fam addr glob plen < <(ipy norm "$a") || continue
     [[ "$fam" == 4 || "$fam" == 6n ]] || continue
     set=$(set_of "$fam" auto)
-    # Already banned: nothing to do (a dry run says nothing about it either).
-    if nft get element inet "$TABLE" "$set" "{ ${addr} }" >/dev/null 2>&1; then continue; fi
+    # Already banned, automatically or by hand (a manual ban, a network
+    # covering it): nothing to do, and a dry run says nothing about it.
+    covered=0
+    for s in $(sets_for "$fam"); do
+      nft get element inet "$TABLE" "$s" "{ ${addr} }" >/dev/null 2>&1 && { covered=1; break; }
+    done
+    (( covered )) && continue
     min=${CFG[BAN_MIN]}
     [[ -f "$HIST" ]] && grep -q "^${addr//./\\.} " "$HIST" && min=${CFG[REPEAT_MIN]}
     if (( dry )); then
@@ -799,6 +840,8 @@ do_install() {
   command -v python3 >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y python3 >/dev/null 2>&1
   [[ -f "$CONF" ]] || { load_conf; save_conf; }
   install_units
+  # Under the lock: a scan running now rewrites the same sshd file.
+  lock
   sshd_local_guard
   # systemd's own local sshd socket (any local process may connect; a login
   # there has no address, so password guessing on it cannot be banned).
@@ -806,7 +849,6 @@ do_install() {
   if [[ ! -L "/etc/systemd/system/${UNIX_SOCK_UNIT}" ]] && systemctl cat "$UNIX_SOCK_UNIT" >/dev/null 2>&1; then
     systemctl mask --now "$UNIX_SOCK_UNIT" >/dev/null 2>&1
   fi
-  lock
   apply || return 1
   # The unit's own "ip-ban apply" takes the lock too: let it go first.
   exec 9>&-

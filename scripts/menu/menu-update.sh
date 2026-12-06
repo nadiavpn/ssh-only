@@ -117,7 +117,7 @@ post_update() {
   fi
   # Squid's cache manager closed to customers' tunnels (only when Debian's
   # line is still there; "squid -k reconfigure" keeps clients connected).
-  if [[ -x /usr/local/sbin/squid-rules && -f /etc/squid/squid.conf ]] \
+  if [[ -x /usr/local/sbin/squid-rules && -f /etc/squid/squid.conf ]] && systemctl is-active --quiet squid \
      && grep -qE '^[[:space:]]*http_access[[:space:]]+allow[[:space:]]+localhost[[:space:]]+manager[[:space:]]*$' /etc/squid/squid.conf; then
     /usr/local/sbin/squid-rules >/dev/null 2>&1 || warn "Squid rules not rewritten; run: squid-rules"
   fi

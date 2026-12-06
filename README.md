@@ -628,7 +628,7 @@ nothing has to run to lift them; they are also saved in
 
 | Part | Default | What it does |
 |------|---------|--------------|
-| Auto-ban | on | Every minute (`nadia-ipban-scan.timer`) the SSH and Dropbear logs of the last 10 minutes are read: an address with 5 failed logins **on root or another account that exists and is no customer's** is banned from the SSH and Dropbear ports for 15 minutes, for 24 hours if it was banned before within 24 hours. Its other traffic (WS, Xray, OpenVPN...) still passes, so customers sharing that address are not cut. IPv6 is counted and banned per /64. |
+| Auto-ban | on | Every minute (`nadia-ipban-scan.timer`) the SSH and Dropbear logs of the last 10 minutes are read: an address with 5 failed logins **on root or another account that exists and is no customer's** is refused new connections to the SSH and Dropbear ports for 15 minutes, for 24 hours if it was banned before within 24 hours. Connections already open and all its other traffic (WS, Xray, OpenVPN...) still pass, so customers sharing that address are not cut. IPv6 is counted and banned per /64 (unbanning one address lifts its /64). |
 | Manual ban | - | 5 min, 15 min, 1 h, 6 h, 24 h, 7 days, permanent or any number of minutes; closes every port. A network (`1.2.3.0/24`, at most /16 for IPv4 or /32 for IPv6, typed exactly) can be banned permanently. |
 | Whitelist | - | Addresses or networks that are never banned. |
 | Flood guard | on, 200/s | New TCP connections from one address beyond 200 a second (bursts of 600 pass) are dropped, not banned. |
