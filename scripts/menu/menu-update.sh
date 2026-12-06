@@ -116,10 +116,11 @@ post_update() {
     sed -i 's|^ExecStart=/usr/sbin/dropbear |ExecStart=/usr/sbin/dropbear -k |' "$db_unit" && systemctl daemon-reload
   fi
   # Squid's cache manager closed to customers' tunnels (only when Debian's
-  # line is still there; "squid -k reconfigure" keeps clients connected).
-  if [[ -x /usr/local/sbin/squid-rules && -f /etc/squid/squid.conf ]] && systemctl is-active --quiet squid \
+  # line is still there; "squid -k reconfigure" keeps clients connected, and
+  # a stopped Squid stays stopped).
+  if [[ -x /usr/local/sbin/squid-rules && -f /etc/squid/squid.conf ]] \
      && grep -qE '^[[:space:]]*http_access[[:space:]]+allow[[:space:]]+localhost[[:space:]]+manager[[:space:]]*$' /etc/squid/squid.conf; then
-    /usr/local/sbin/squid-rules >/dev/null 2>&1 || warn "Squid rules not rewritten; run: squid-rules"
+    /usr/local/sbin/squid-rules --no-start >/dev/null 2>&1 || warn "Squid rules not rewritten; run: squid-rules"
   fi
   # Log size caps (hourly), journal caps, quiet per-minute jobs.
   [[ -x /usr/local/sbin/fixlog ]] && /usr/local/sbin/fixlog --install >/dev/null 2>&1

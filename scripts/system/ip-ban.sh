@@ -170,6 +170,14 @@ elif mode == "overlap":
     with open(sys.argv[2]) as f:
         prot = [x for x in (parse(l.split("#")[0]) for l in f) if x is not None]
     sys.exit(0 if n is not None and any(n.version == x.version and n.overlaps(x) for x in prot) else 1)
+elif mode == "inside":
+    # stdin addresses -> the single addresses among them inside network argv[2]
+    net = parse(sys.argv[2])
+    for l in sys.stdin:
+        n = parse(l.split("#")[0])
+        if net is not None and n is not None and n.prefixlen == n.max_prefixlen \
+           and n.version == net.version and n.network_address in net:
+            print(l.split()[0])
 elif mode == "net64":
     # argv[2] an IPv6 address -> its /64 (nothing for anything else)
     n = parse(sys.argv[2])
@@ -268,8 +276,8 @@ table inet ${TABLE} {
     ip saddr @net4 counter drop
     ip6 saddr @ban6 counter drop
     ip6 saddr @net6 counter drop
-    ip saddr @sban4 tcp dport @sshports ct state new counter drop
-    ip6 saddr @sban6 tcp dport @sshports ct state new counter drop
+    ip saddr @sban4 tcp dport @sshports tcp flags & (fin | syn | rst | ack) == syn counter drop
+    ip6 saddr @sban6 tcp dport @sshports tcp flags & (fin | syn | rst | ack) == syn counter drop
 EOF
   if (( CFG[FLOOD] )); then
     cat <<EOF
@@ -336,7 +344,7 @@ ssh_ports() {
     grep -h '^ExecStart=.*dropbear' /etc/systemd/system/dropbear.service 2>/dev/null \
       | grep -oE '(^| )-p +[^ ]+' | awk '{ n = split($NF, p, ":"); print p[n] }'
     ss -Htlnp 2>/dev/null | awk '/"(sshd|dropbear)"/ { n = split($4, p, ":"); print p[n] }'
-  } | awk '/^[0-9]+$/ && $1 > 0 && $1 < 65536' | sort -un | paste -sd, -
+  } | awk '/^[0-9]+$/ && $1 + 0 > 0 && $1 + 0 < 65536 { print $1 + 0 }' | sort -un | paste -sd, -
 }
 ssh_ports_elements() {
   echo "flush set inet ${TABLE} sshports"
@@ -576,6 +584,10 @@ do_unban() {
       table_loaded && nft delete element inet "$TABLE" sban6 "{ ${n64} }" 2>/dev/null
     fi
   fi
+  # Lines an older version saved for single addresses of an automatic /64.
+  if [[ "$fam" == 6n && -f "$BANS" ]]; then
+    while read -r k; do [[ -n "$k" ]] && keys+=" ${k}"; done < <(awk 'NF {print $1}' "$BANS" | ipy inside "$addr")
+  fi
   for k in $keys; do
     state_put "$k"
     since_put "$k"
@@ -586,6 +598,14 @@ do_unban() {
   done
   logger -t ip-ban -p auth.notice "unbanned ${addr}${n64:+ (and ${n64})}"
   ok "${addr} unbanned${n64:+ (and its network ${n64})}."
+  # Still inside a network banned by hand: that ban stays until it is lifted.
+  local cover=""
+  if table_loaded && [[ "$fam" == 4 || "$fam" == 6 ]]; then
+    cover=$(nft get element inet "$TABLE" "net${fam}" "{ ${addr} }" 2>/dev/null \
+              | grep -oE '[0-9a-fA-F.:]+/[0-9]+' | head -1)
+    [[ -n "$cover" ]] && warn "${addr} is inside the banned network ${cover}: unban that network to let it in."
+  fi
+  return 0
 }
 
 # "ADDR LEFT SOURCE": LEFT in seconds, or "perm". From the kernel (the

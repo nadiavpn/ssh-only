@@ -18,6 +18,7 @@
 #   squid-rules          rewrite the rules, keeping login mode if it is on
 #   squid-rules open     no login
 #   squid-rules login    require a login from /etc/squid/passwd
+#   squid-rules --no-start [MODE]   the same, but a stopped Squid stays stopped
 #
 # The new file is checked with "squid -k parse" and the previous one is put
 # back if Squid rejects it. "squid -k reconfigure" applies it without
@@ -42,6 +43,9 @@ self_ips() {
     | grep -E '^[0-9A-Fa-f.:]+$' | sort -u | tr '\n' ' ' | sed 's/ $//'
 }
 
+# --no-start: rewrite the rules but leave a stopped Squid stopped (updates).
+nostart=0
+[[ "${1:-}" == --no-start ]] && { nostart=1; shift; }
 mode="${1:-}"
 if [[ -z "$mode" ]]; then
   if grep -qs 'nadia_auth' "$CONF"; then mode=login; else mode=open; fi
@@ -49,7 +53,7 @@ fi
 case "$mode" in
   open) ;;
   login) [[ -s "$PASSWD" ]] || { err "${PASSWD} is empty: set a user first."; exit 1; } ;;
-  *) echo "usage: squid-rules [open|login]"; exit 2 ;;
+  *) echo "usage: squid-rules [--no-start] [open|login]"; exit 2 ;;
 esac
 
 ips=$(self_ips); [[ -z "$ips" ]] && ips="127.0.0.1"
@@ -122,7 +126,7 @@ if systemctl is-active --quiet squid; then
     err "squid -k reconfigure failed; the previous rules were put back."
     restore; squid -k reconfigure >/dev/null 2>&1; cleanup; exit 1
   fi
-else
+elif (( ! nostart )); then
   systemctl enable squid >/dev/null 2>&1
   systemctl restart squid >/dev/null 2>&1
 fi
