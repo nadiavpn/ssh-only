@@ -233,7 +233,7 @@ do_logins() {
       { ips[$1] = ips[$1] " " $2; c[$1]++ }
       END { for (u in c) printf " %-18s %2d IP:%s\n", u, c[u], ips[u] }' | sort
   ui_rule
-  echo " 127.0.0.1 = SlowDNS or a local test. Limit IP locks an account"
+  echo " 127.0.0.1 = a local test. Limit IP locks an account"
   echo " for 15 min when it is seen from more addresses than allowed."
   pause
 }

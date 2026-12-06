@@ -503,7 +503,7 @@ def build_routes():
         else:
             route("POST", f"/vps/{p}all", "Create Account", f"Create {L} account",
                   f"Creates a {L} account (WebSocket TLS/none"
-                  + ("" if p == "shadowsocks" else ", REALITY, SlowDNS")
+                  + ("" if p == "shadowsocks" else ", REALITY")
                   + "). `expired` = days, `kuota` = GB (0 = unlimited), "
                   "`limitip` 0 = unlimited. `uuidv2` is optional: "
                   + ("a UUID of your own." if p in ("vmess", "vless")
@@ -842,12 +842,14 @@ DEFINITIONS = {
                           "grpc": S(ex="443, 447, 8443, 2083 (h2c: 80, 8080, 2082, 8880)"),
                           "xhttp": S(ex="443, 447, 8443, 2083, 80, 8080, 2082, 8880"),
                           "tcp": S(ex="443, 447, 8443, 2083, 80, 8080, 2082, 8880"),
-                          "kcp": S(ex="udp 7102"), "reality": S(ex="443"), "slowdns": S(ex="53")}),
+                          "kcp": S(ex="udp 7102"), "reality": S(ex="443"),
+                          "slowdns": S(ex="", desc="always empty: no Xray over SlowDNS")}),
     "models.Path": model({"stn": S(ex="/vless"), "multi": S(ex='any path containing "vless"'),
                           "grpc": S(ex="vless-grpc"), "up": S(ex="/vless-up"), "xhttp": S(ex="/vless-xhttp")}),
     "models.Link": model({"tls": S(), "none": S(), "uptls": S(), "upntls": S(), "grpc": S(), "grpcntls": S(),
                           "xhttptls": S(), "xhttpntls": S(), "tcptls": S(), "tcpntls": S(), "kcp": S(),
-                          "reality": S(), "reality_udp443": S(), "slowdns": S()}),
+                          "reality": S(), "reality_udp443": S(),
+                          "slowdns": S(ex="", desc="always empty: no Xray over SlowDNS")}),
     "models.Data": model({
         "hostname": S(ex="vpn.example.com"), "ip": S(ex="203.0.113.1"),
         "ISP": S(ex="Example ISP"), "CITY": S(ex="Jakarta"),
@@ -862,10 +864,7 @@ DEFINITIONS = {
         "status": S(ex="active", desc="active, locked, quota, iplimit or expired"),
         "port": S(ref="models.Port"), "path": S(ref="models.Path"), "link": S(ref="models.Link"),
         "reality": model({"sni": S(), "publickey": S(), "shortid": S(), "flow": S(ex="xtls-rprx-vision"),
-                          "flow_udp443": S(ex="xtls-rprx-vision-udp443")}),
-        "slowdns": dict(model({"ns": S(ex="sd.example.com", desc="NS (nameserver) for the app's DNSTT settings"),
-                               "pubkey": S(desc="DNSTT public key (hex)")}),
-                        description="for link.slowdns; null without SlowDNS or for Shadowsocks")}),
+                          "flow_udp443": S(ex="xtls-rprx-vision-udp443")})}),
     "models.SshData": model({
         "hostname": S(ex="vpn.example.com"), "ip": S(ex="203.0.113.1"),
         "ISP": S(ex="Example ISP"), "CITY": S(ex="Jakarta"),

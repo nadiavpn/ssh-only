@@ -36,7 +36,7 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   on the plain ports 80/8080/2082/8880. On port 80, `/.well-known/acme-challenge/`
   goes to nginx too, so certificates are issued and renewed without stopping
   anything.
-- **Xray (VMess, VLESS, Trojan, Shadowsocks)**: separate accounts per protocol, each with its own expiry and Limit IP (menu 12-15). WebSocket on every HAProxy port with any path that contains the protocol name (custom path), any Host/SNI (bug host) and an optional payload request first; REALITY on 443 for VLESS, Trojan and VMess; VLESS/Trojan/VMess over SlowDNS. See [Xray](#xray-vmess-vless-trojan-shadowsocks).
+- **Xray (VMess, VLESS, Trojan, Shadowsocks)**: separate accounts per protocol, each with its own expiry and Limit IP (menu 12-15). WebSocket on every HAProxy port with any path that contains the protocol name (custom path), any Host/SNI (bug host) and an optional payload request first; REALITY on 443 for VLESS, Trojan and VMess. SlowDNS is SSH only (no Xray over SlowDNS). See [Xray](#xray-vmess-vless-trojan-shadowsocks).
 - **Anti-Abuse / Auto Ban IP** (menu 20): bans addresses guessing SSH/Dropbear passwords automatically (5 failures in 10 minutes -> 15 minutes, again within 24 h -> 24 h), manual bans of 5 min / 15 min / 1 h / 6 h / 24 h / 7 days / permanent / custom, a whitelist, a per-address connection-flood guard, an outgoing SMTP (port 25) block, and an optional BitTorrent block for Xray. See [Anti-Abuse](#anti-abuse-auto-ban-ip).
 - **NoobzVPN**: accounts for the NoobzVPN app (menu 18) on TCP 2086 and SSL 2087, with expiry, device limit, quota, lock and trial, also in the website API. See [NoobzVPN](#noobzvpn).
 - **WireGuard**: kernel WireGuard on udp 51820 (menu 19): one key pair per account, client config and QR code, expiry, quota, lock, new keys and trial, also in the website API. See [WireGuard](#wireguard).
@@ -355,7 +355,7 @@ sends, never by the port.
 | HTTPUpgrade | all HAProxy ports | exactly `/vmess-up`, `/vless-up`, `/trojan-up` | any Host; do not add `?ed=` (Xray's early data for HTTPUpgrade loses data) |
 | gRPC | TLS ports (h2), or the HTTP ports as h2c | any service name containing the word (`vless-grpc`, `cdn-vless`, ...) | multi mode works too |
 | XHTTP | all HAProxy ports, HTTP/1.1 or HTTP/2 | `/vmess-xhttp`, `/vless-xhttp`, `/trojan-xhttp` | mode `auto` |
-| TCP (raw) | all HAProxy ports, plain or TLS | - | VLESS and Trojan only: VMess has no header that tells it from SSH, so VMess TCP is REALITY or SlowDNS |
+| TCP (raw) | all HAProxy ports, plain or TLS | - | VLESS and Trojan only: VMess has no header that tells it from SSH, so VMess TCP is REALITY only |
 | mKCP | udp 7101 / 7102 / 7103 | - | VMess without TLS, VLESS and Trojan with the panel's certificate; header `none` |
 | REALITY | 443 | - | VLESS flow `xtls-rprx-vision`, or `xtls-rprx-vision-udp443` (lets QUIC/UDP 443 through) |
 | Onering | 443 (WS TLS) | the WS path | VMess, VLESS, Trojan for the Onering build of v2rayNG: address = bug host, SNI `onering:<domain>:<bug host>`; the domain must be on Cloudflare (proxied, WebSockets on). Bug host: Xray Settings -> 5 (default `support.zoom.us`) |
@@ -390,11 +390,10 @@ Set the names in `menu` -> `16` -> `2`; the keys
 every REALITY client depends on them. VMess over REALITY needs an Xray-core
 app.
 
-**SlowDNS.** dnstt forwards to HAProxy's `dns_mux` (127.0.0.1:10022) instead
-of straight to Dropbear: a stream that starts with `SSH-` (or sends nothing
-for 2 s) goes to Dropbear as before; anything else goes to Xray (VLESS, then
-Trojan, then VMess over plain TCP). Clients run `dnstt-client` to
-`127.0.0.1:2222` and use the SlowDNS link from the account details.
+**SlowDNS.** SSH only: Xray over SlowDNS was removed (2026-12), so Xray
+accounts have no SlowDNS link. Where dnstt still forwards to HAProxy's
+`dns_mux` (127.0.0.1:10022), it hands every stream to Dropbear. The API keeps
+`link.slowdns` and `port.slowdns` for compatibility, always empty.
 
 **TLS certificate and `allowInsecure`.** The TLS links use SNI = the domain.
 Customers who put a bug host as SNI fail the certificate check unless the app
@@ -422,8 +421,8 @@ client addresses each account used in the last 2 minutes of
 `/var/log/xray/access.log`. Over the limit, the account is locked for 15
 minutes, then unlocked by `xp-xray`. Addresses come from `X-Forwarded-For`,
 set by HAProxy (a client's own header is dropped), from the PROXY protocol
-(REALITY, TCP, HTTPUpgrade) and from the packets themselves (mKCP); SlowDNS
-traffic comes from 127.0.0.1 and is not counted.
+(REALITY, TCP, HTTPUpgrade) and from the packets themselves (mKCP);
+connections from 127.0.0.1 (local tests) are not counted.
 
 **Quota.** Xray counts each account's traffic (StatsService). `quota-xray`
 (every minute, from `expire-all`) adds it to the account and locks an account

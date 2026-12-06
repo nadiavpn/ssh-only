@@ -275,16 +275,12 @@ EOF
     use_backend xr_xh_trojan if !grpc { path_beg -i /trojan-xhttp }
     default_backend xr_h2_none
 
-# SlowDNS: dnstt forwards every stream here. SSH clients send "SSH-" first;
-# one that waits for the server instead gets Dropbear after 2 s. Any other
-# first bytes are Xray (VLESS, Trojan or VMess over plain TCP).
+# SlowDNS (SSH only): dnstt may forward here, on servers where it used to
+# carry Xray as well. Every stream goes to Dropbear: Xray over SlowDNS was
+# removed. Kept so those servers need no SlowDNS restart.
 frontend dns_mux
     bind 127.0.0.1:${XR_PORT_DNS_MUX}
     mode tcp
-    tcp-request inspect-delay 2s
-    tcp-request content accept if { req.len ge 4 }
-    acl is_ssh req.payload(0,4) -m str SSH-
-    use_backend xray_raw if { req.len gt 0 } !is_ssh
     default_backend ssh_direct
 
 backend tls_local

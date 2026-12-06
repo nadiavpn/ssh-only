@@ -282,7 +282,7 @@ draw_portrait() {
   ui_opt 18 "NoobzVPN"
   ui_opt 19 "WireGuard"
   ui_rule
-  ui_label "XRAY (WS • REALITY • SLOWDNS)"
+  ui_label "XRAY (WS • REALITY)"
   ui_opt 12 "VMess"
   ui_opt 13 "VLESS"
   ui_opt 14 "Trojan"

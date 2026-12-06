@@ -12,7 +12,7 @@
 # API: new connections are refused at once (Xray apps open one per app
 # connection), and nobody else is disconnected.
 # Addresses come from X-Forwarded-For (WebSocket, set by HAProxy) and the
-# PROXY protocol (REALITY). SlowDNS traffic arrives from 127.0.0.1 and is
+# PROXY protocol (REALITY). Connections from 127.0.0.1 (local tests) are
 # not counted.
 # ========================================================
 . /usr/local/sbin/lib/xray.sh

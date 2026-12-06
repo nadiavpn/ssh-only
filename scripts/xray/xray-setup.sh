@@ -2,7 +2,7 @@
 # ========================================================
 # Project: Nadia VPN SSH Only
 # Description: Install or repair Xray (VMess, VLESS, Trojan, Shadowsocks,
-#              REALITY) behind HAProxy, and route SlowDNS through it
+#              REALITY) behind HAProxy
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
@@ -14,8 +14,7 @@
 #  - HAProxy is reloaded, not restarted: SSH/WS/TLS customers stay.
 #  - Xray restarts only for a new binary, unit or config layout; account
 #    changes later go through its API without a restart.
-#  - The first time, SlowDNS is restarted once to forward through HAProxy's
-#    dns_mux: SlowDNS customers reconnect.
+#  - SlowDNS is left alone: it is SSH only (no Xray over SlowDNS).
 # ========================================================
 . /usr/local/sbin/lib/xray.sh
 require_root
@@ -131,25 +130,6 @@ ${XR_LOG_DIR}/*.log {
 EOF
 }
 
-# dnstt hands every SlowDNS stream to one address. Point it at HAProxy's
-# dns_mux, which still gives SSH streams to Dropbear.
-xs_slowdns_forward() {
-  local conf=/etc/slowdns/slowdns.conf want="127.0.0.1:${XR_PORT_DNS_MUX}"
-  [[ -f "$conf" ]] || return 0
-  grep -qxF "FORWARD=${want}" "$conf" && return 0
-  if ! ss -tlnH 2>/dev/null | grep -qE "127\.0\.0\.1:${XR_PORT_DNS_MUX}([[:space:]]|$)"; then
-    warn "HAProxy's dns_mux is not listening; SlowDNS left forwarding to Dropbear."
-    return 1
-  fi
-  sed -i "s|^FORWARD=.*|FORWARD=${want}|" "$conf"
-  if systemctl is-active --quiet slowdns; then
-    systemctl restart slowdns
-    ok "SlowDNS now forwards to HAProxy (SSH and Xray); SlowDNS users reconnected once."
-  else
-    ok "SlowDNS will forward to HAProxy (SSH and Xray) when it starts."
-  fi
-}
-
 do_install() {
   xs_binary || return 1
   xs_user_dirs || return 1
@@ -173,8 +153,6 @@ do_install() {
   ok "Xray running (127.0.0.1 only; HAProxy holds the public ports)."
   # Routes go live only once Xray answers behind them.
   /usr/local/sbin/haproxy-cfg || { err "HAProxy config not updated; Xray is not reachable yet."; return 1; }
-  sleep 1
-  xs_slowdns_forward
   return 0
 }
 
@@ -183,7 +161,6 @@ do_status() {
   ui_kv "Version" "$("$XR_BIN" version 2>/dev/null | head -1 | awk '{print $2}')"
   ui_kv "Service" "$(systemctl is-active xray 2>/dev/null)"
   ui_kv "REALITY" "$(xr_reality_sni_list)"
-  ui_kv "SlowDNS" "$(grep -E '^FORWARD=' /etc/slowdns/slowdns.conf 2>/dev/null | cut -d= -f2-)"
   local p n
   for p in $XR_PROTOS; do
     n=$(db_query "SELECT COUNT(*) FROM accounts WHERE protocol='${p}' AND status='active';")

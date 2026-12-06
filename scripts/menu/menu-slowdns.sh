@@ -20,7 +20,7 @@ SD_PORT="53"            # primary: public udp/53 (the NS delegation target)
 SD_PORT2="5300"         # secondary: udp/5300, redirected to PORT by net-guard
 SD_PORTS="${SD_PORT} ${SD_PORT2}"
 # Forward target: Dropbear, or HAProxy's dns_mux once Xray is installed
-# (it hands SSH streams to Dropbear and the rest to Xray; see lib/xray.sh).
+# (it hands every stream to Dropbear: SlowDNS is SSH only, no Xray).
 if grep -qs '^frontend dns_mux' /etc/haproxy/haproxy.cfg; then
   SD_FWD="127.0.0.1:10022"
 else
@@ -190,7 +190,7 @@ sd_show_client_config() {
   if [[ "$SD_FWD" == "127.0.0.1:109" ]]; then
     ui_kv "Forward"    "$SD_FWD (Dropbear)" "$CYAN"
   else
-    ui_kv "Forward"    "$SD_FWD (HAProxy: SSH + Xray)" "$CYAN"
+    ui_kv "Forward"    "$SD_FWD (HAProxy -> Dropbear)" "$CYAN"
   fi
   ui_rule
   ui_label "PUBLIC KEY"

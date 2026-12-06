@@ -23,10 +23,9 @@
 #    customer who happens to use that SNI still connects.
 #    VLESS (vision) is handled by the REALITY inbound; Trojan and VMess fall
 #    back from it to trojan-raw and then vmess-raw.
-#  - SlowDNS: dnstt forwards to HAProxy's dns_mux (127.0.0.1:10022). A stream
-#    that starts with "SSH-" (or sends nothing) goes to Dropbear as before;
-#    anything else goes to vless-raw, which falls back to trojan-raw and
-#    vmess-raw the same way.
+#  - SlowDNS is SSH only: no Xray over SlowDNS (removed). HAProxy's
+#    dns_mux, which dnstt may still forward to, hands every stream to
+#    Dropbear.
 #  - HTTPUpgrade: the same ports, paths exactly /vmess-up, /vless-up,
 #    /trojan-up (a query is allowed, but not ?ed=: Xray's HTTPUpgrade early
 #    data loses bytes, tested with v26.11.9 alone), any Host. It cannot
@@ -48,7 +47,7 @@
 #  - TCP (raw) on the HAProxy ports, plain and TLS: a VLESS header (first
 #    byte 0) or a Trojan one (56 hex digits, CRLF) goes to vless-raw, which
 #    falls back to trojan-raw. VMess has no fixed bytes to tell it from SSH
-#    payloads: VMess TCP stays on REALITY and SlowDNS.
+#    payloads: VMess TCP is REALITY only.
 #  - mKCP: public UDP ports of its own (XR_PORT_KCP_*). VLESS and Trojan
 #    use TLS there (apps refuse them without), with the panel's certificate.
 #    Left out (xr_kcp_ok) while another program or a UDP Custom range holds
@@ -103,7 +102,7 @@ XR_PORT_VMESS_RAW=10006
 XR_PORT_VLESS_RAW=10007
 XR_PORT_REALITY=10443
 XR_PORT_TLS_LOCAL=10444   # HAProxy's own TLS, behind the SNI split on 443
-XR_PORT_DNS_MUX=10022     # HAProxy, the SlowDNS forward target
+XR_PORT_DNS_MUX=10022     # HAProxy, SlowDNS to Dropbear (SSH only)
 XR_PORT_WS_HTTP=10080     # HAProxy's HTTP-mode frontend for Xray WebSocket
 XR_PORT_H2=10082          # HAProxy's HTTP/2 frontend (gRPC, XHTTP over h2)
 XR_PORT_VMESS_HU=10011    # HTTPUpgrade
@@ -122,9 +121,6 @@ XR_PORT_KCP_TROJAN=7103
 # The panel's certificate, for the TLS that Xray serves itself (mKCP).
 XR_TLS_CRT="${XR_CONF_DIR}/tls.crt"
 XR_TLS_KEY="${XR_CONF_DIR}/tls.key"
-
-# SlowDNS clients reach the server through a local dnstt-client listener.
-XR_SLOWDNS_LOCAL="127.0.0.1:2222"
 
 # "Onering" links (VMess, VLESS, Trojan over WS TLS) for the Onering builds
 # of Xray / v2rayNG: the app connects to the bug host and reads the SNI
@@ -849,8 +845,6 @@ xr_links() {
       xr_kcp_live vmess && echo "KCP (udp ${kp})|$(xr_vmess_link "${user}-kcp" "$secret" "$kp" kcp "" "" "" '{"type":"none"}')"
       echo "REALITY (443)|$(xr_vmess_link "${user}-reality" "$secret" 443 tcp "" reality "$rsni" \
             "$(jq -cn --arg pbk "$pub" --arg sid "$sid" '{fp: "chrome", pbk: $pbk, sid: $sid}')")"
-      echo "SlowDNS|$(xr_vmess_link "${user}-slowdns" "$secret" "${XR_SLOWDNS_LOCAL##*:}" tcp "" "" "" \
-            "$(jq -cn --arg add "${XR_SLOWDNS_LOCAL%:*}" '{add: $add}')")"
       ;;
     vless|trojan)
       # VLESS and Trojan differ only in the scheme and VLESS's encryption.
@@ -873,10 +867,8 @@ xr_links() {
       if [[ "$proto" == vless ]]; then
         echo "REALITY (443)|${base}:443?${enc}flow=xtls-rprx-vision&security=reality&sni=${rsni}&fp=chrome&pbk=${pub}&sid=${sid}&type=tcp#${user}-reality"
         echo "REALITY udp443 (443)|${base}:443?${enc}flow=xtls-rprx-vision-udp443&security=reality&sni=${rsni}&fp=chrome&pbk=${pub}&sid=${sid}&type=tcp#${user}-reality-udp443"
-        echo "SlowDNS|vless://${secret}@${XR_SLOWDNS_LOCAL}?encryption=none&security=none&type=tcp#${user}-slowdns"
       else
         echo "REALITY (443)|${base}:443?security=reality&sni=${rsni}&fp=chrome&pbk=${pub}&sid=${sid}&type=tcp#${user}-reality"
-        echo "SlowDNS|trojan://${secret}@${XR_SLOWDNS_LOCAL}?security=none&type=tcp#${user}-slowdns"
       fi
       ;;
     shadowsocks)
@@ -933,15 +925,6 @@ xr_print_cli() {
     ui_kv "ShortId"   "$(xr_reality_get SHORT_ID)"
     [[ "$proto" == "vless" ]] && ui_kv "Flow" "xtls-rprx-vision (or xtls-rprx-vision-udp443)"
     [[ "$proto" == "vmess" ]] && ui_kv "Note" "VMess+REALITY needs an Xray-core app"
-    local npk; npk=$(sd_pubkey)
-    if [[ -n "$npk" ]]; then
-      ui_rule
-      ui_kv "SlowDNS NS" "$(sd_nsdomain)" "$CYAN"
-      echo -e " ${WHITE}SlowDNS Public Key :${NC}"
-      echo -e " ${GREEN}${npk}${NC}"
-      echo -e " ${WHITE}dnstt-client (then use the SlowDNS link) :${NC}"
-      echo -e " ${GREEN}dnstt-client -udp ${sip}:53 -pubkey ${npk} $(sd_nsdomain) ${XR_SLOWDNS_LOCAL}${NC}"
-    fi
   fi
   ui_rule
   echo -e " ${WHITE}Payload (optional, before the WS request) :${NC}"
@@ -977,18 +960,4 @@ EOF
     printf '<b>%s :</b>\n<code>%s</code>\n' "$(html_escape "$label")" "$(html_escape "$link")"
   done < <(xr_links "$proto" "$user" "$secret")
   echo "<b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>"
-  # The SlowDNS link needs these in the app's DNSTT settings: <code> lets
-  # the customer copy each with one tap.
-  local npk ns; npk=$(sd_pubkey); ns=$(html_escape "$(sd_nsdomain)")
-  if [[ "$proto" != "shadowsocks" && -n "$npk" ]]; then
-    npk=$(html_escape "$npk")
-    cat <<EOF
-<b>⊹ SLOWDNS (for the SlowDNS link) ⊹</b>
-<b>NS         :</b> <code>${ns:-not set}</code>
-<b>Public Key :</b> <code>${npk}</code>
-<b>Client     :</b>
-<code>dnstt-client -udp $(get_ip):53 -pubkey ${npk} ${ns} ${XR_SLOWDNS_LOCAL}</code>
-<b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
-EOF
-  fi
 }
