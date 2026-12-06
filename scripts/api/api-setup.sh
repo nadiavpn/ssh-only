@@ -862,7 +862,10 @@ DEFINITIONS = {
         "status": S(ex="active", desc="active, locked, quota, iplimit or expired"),
         "port": S(ref="models.Port"), "path": S(ref="models.Path"), "link": S(ref="models.Link"),
         "reality": model({"sni": S(), "publickey": S(), "shortid": S(), "flow": S(ex="xtls-rprx-vision"),
-                          "flow_udp443": S(ex="xtls-rprx-vision-udp443")})}),
+                          "flow_udp443": S(ex="xtls-rprx-vision-udp443")}),
+        "slowdns": dict(model({"ns": S(ex="sd.example.com", desc="NS (nameserver) for the app's DNSTT settings"),
+                               "pubkey": S(desc="DNSTT public key (hex)")}),
+                        description="for link.slowdns; null without SlowDNS or for Shadowsocks")}),
     "models.SshData": model({
         "hostname": S(ex="vpn.example.com"), "ip": S(ex="203.0.113.1"),
         "ISP": S(ex="Example ISP"), "CITY": S(ex="Jakarta"),

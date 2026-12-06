@@ -977,4 +977,18 @@ EOF
     printf '<b>%s :</b>\n<code>%s</code>\n' "$(html_escape "$label")" "$(html_escape "$link")"
   done < <(xr_links "$proto" "$user" "$secret")
   echo "<b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>"
+  # The SlowDNS link needs these in the app's DNSTT settings: <code> lets
+  # the customer copy each with one tap.
+  local npk ns; npk=$(sd_pubkey); ns=$(html_escape "$(sd_nsdomain)")
+  if [[ "$proto" != "shadowsocks" && -n "$npk" ]]; then
+    npk=$(html_escape "$npk")
+    cat <<EOF
+<b>⊹ SLOWDNS (for the SlowDNS link) ⊹</b>
+<b>NS         :</b> <code>${ns:-not set}</code>
+<b>Public Key :</b> <code>${npk}</code>
+<b>Client     :</b>
+<code>dnstt-client -udp $(get_ip):53 -pubkey ${npk} ${ns} ${XR_SLOWDNS_LOCAL}</code>
+<b>━━━━━━━━━━━━━━━━━━━━━━━━━━━</b>
+EOF
+  fi
 }

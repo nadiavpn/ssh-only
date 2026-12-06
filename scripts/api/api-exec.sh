@@ -150,10 +150,12 @@ ssh_json() {
 }
 
 xr_json() {
-  local proto="$1" user="$2" b secret links kcp=""
+  local proto="$1" user="$2" b secret links kcp="" npk ns
   b=$(base_json "$proto" "$user") || return 1
   secret=$(jq -r .secret <<<"$b")
   xr_kcp_live "$proto" && kcp="udp $(xr_kcp_port "$proto")"
+  # The SlowDNS link needs the NS and key in the app's DNSTT settings.
+  npk=$(sd_pubkey); ns=$(sd_nsdomain)
   # The label before " (" names the transport (xr_links).
   links=$(xr_links "$proto" "$user" "$secret" | jq -Rnc '
     {"WS TLS": "tls", "WS": "none", "HTTPUpgrade TLS": "uptls", "HTTPUpgrade": "upntls",
@@ -165,7 +167,7 @@ xr_json() {
        | {($key[.k | sub(" \\(.*$"; "")] // .k): .v}] | add // {}')
   jq -c --arg proto "$proto" --arg path "$(xr_ws_path "$proto")" --arg word "$(xr_path_word "$proto")" \
     --arg up "$(xr_hu_path "$proto")" --arg gs "$(xr_grpc_service "$proto")" --arg xp "$(xr_xhttp_path "$proto")" \
-    --arg kcp "$kcp" \
+    --arg kcp "$kcp" --arg npk "$npk" --arg ns "$ns" \
     --argjson l "$links" --arg sni "$(xr_reality_sni_list)" --arg pbk "$(xr_reality_get PUBLIC_KEY)" \
     --arg sid "$(xr_reality_get SHORT_ID)" --arg ssm "$XR_SS_METHOD" --argjson gb "$XR_GB" '
     (if $proto == "vmess" or $proto == "vless" then {uuid: .secret}
@@ -189,7 +191,8 @@ xr_json() {
     + (if $ss then {method: $ssm}
        else {reality: {sni: $sni, publickey: $pbk, shortid: $sid,
                        flow: (if $proto == "vless" then "xtls-rprx-vision" else "" end),
-                       flow_udp443: (if $proto == "vless" then "xtls-rprx-vision-udp443" else "" end)}} end)
+                       flow_udp443: (if $proto == "vless" then "xtls-rprx-vision-udp443" else "" end)},
+             slowdns: (if $npk != "" then {ns: $ns, pubkey: $npk} else null end)} end)
   ' <<<"$b"
 }
 
