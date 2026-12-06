@@ -123,7 +123,7 @@ show_info() {
   echo -e "  - password backup (/etc/ssh-only/backup.pass)"
   ui_rule
   echo -e " ${WHITE}Kalau hanya mau memperbarui skrip (bukan rekonfigurasi penuh),${NC}"
-  echo -e " ${WHITE}pakai System -> 11 (Update Script) saja.${NC}"
+  echo -e " ${WHITE}pakai System -> 12 (Update Script) saja.${NC}"
   ui_foot
   ui_back
 }

@@ -17,7 +17,7 @@ pause() { echo ""; read -n 1 -s -r -p " Press any key to continue..." || exit 0;
 
 need_xray() {
   xr_installed && return 0
-  warn "Xray is not installed yet: menu -> 16 (Xray Settings) -> 1 (Install)."
+  warn "Xray is not installed yet: menu -> 11 (Xray Settings) -> 1 (Install)."
   pause; return 1
 }
 
@@ -248,7 +248,7 @@ proto_menu() {
     if xr_installed; then
       ui_kv "Xray" "$(systemctl is-active xray 2>/dev/null)"
     else
-      ui_kv "Xray" "not installed (menu 16)" "$YELLOW"
+      ui_kv "Xray" "not installed (menu 11)" "$YELLOW"
     fi
     ui_rule
     ui_opt 1 "Create Account"

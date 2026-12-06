@@ -12,33 +12,32 @@ menu_system() {
   menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
     clear
     ui_header "SYSTEM PANEL"
-    # Grouped so seventeen items stay readable: only the numbering is fixed
-    # (scripts refer to it), the order inside a group is what matters.
+    # Grouped, and numbered in the order shown.
     ui_label "SERVER"
     ui_opt 1  "Change Domain / Renew SSL"
     ui_opt 2  "Change DNS"
-    ui_opt 5  "Change Timezone"
-    ui_opt 8  "Telegram Setup"
+    ui_opt 3  "Change Timezone"
+    ui_opt 4  "Telegram Setup"
     ui_rule
     ui_label "SERVICES"
-    ui_opt 4  "Dropbear Version"
-    ui_opt 9  "SlowDNS (SSH over DNS)"
-    ui_opt 12 "UDP Custom (ziVPN)"
-    ui_opt 13 "Banner SSH"
-    ui_opt 15 "Mesin WS (cek / uji / perbaiki)"
+    ui_opt 5  "Dropbear Version"
+    ui_opt 6  "SlowDNS (SSH over DNS)"
+    ui_opt 7  "UDP Custom (ziVPN)"
+    ui_opt 8  "Banner SSH"
+    ui_opt 9  "Mesin WS (cek / uji / perbaiki)"
     ui_rule
     ui_label "MAINTENANCE"
-    ui_opt 3  "Speedtest"
-    ui_opt 10 "Cache / Log Cleaner"
-    ui_opt 11 "Update Script"
+    ui_opt 10 "Speedtest"
+    ui_opt 11 "Cache / Log Cleaner"
+    ui_opt 12 "Update Script"
     ui_rule
     ui_label "CHECK & RECOVERY"
-    ui_opt 6  "Service Status"
-    ui_opt 7  "Diagnosa Koneksi"
-    ui_opt 16 "Security Hardening (fail2ban / root / squid)"
-    ui_opt 18 "Anti-Abuse / Auto Ban IP"
-    ui_opt 14 "Reinstall Script"
-    ui_opt 17 "Uninstall Script"
+    ui_opt 13 "Service Status"
+    ui_opt 14 "Diagnosa Koneksi"
+    ui_opt 15 "Security Hardening (fail2ban / root / squid)"
+    ui_opt 16 "Anti-Abuse / Auto Ban IP"
+    ui_opt 17 "Reinstall Script"
+    ui_opt 18 "Uninstall Script"
     ui_rule
     ui_opt 0 "Back to Main Menu"
     ui_foot
@@ -49,22 +48,22 @@ menu_system() {
     case "$opt" in
         1) clear ; menu-host ;;
         2) clear ; change-dns ;;
-        3) clear ; echo -e "YES" | speedtest ; ui_back ; menu_system ;;
-        4) clear ; menu-dropbear ;;
-        5) clear ; change-timezone ;;
-        6) clear ; status ;;
-        7) clear ; diag ;;
-        8) clear ; set-telegram ;;
-        9) clear ; menu-slowdns ;;
-        10) clear ; clean ;;
-        11) clear ; menu-update ;;
-        12) clear ; menu-udpcustom ;;
-        13) clear ; menu-banner ;;
-        14) clear ; menu-reinstall ;;
-        15) clear ; menu-wildhttp ;;
-        16) clear ; menu-hardening ;;
-        17) clear ; uninstall ;;
-        18) clear ; menu-ipban ;;
+        3) clear ; change-timezone ;;
+        4) clear ; set-telegram ;;
+        5) clear ; menu-dropbear ;;
+        6) clear ; menu-slowdns ;;
+        7) clear ; menu-udpcustom ;;
+        8) clear ; menu-banner ;;
+        9) clear ; menu-wildhttp ;;
+        10) clear ; echo -e "YES" | speedtest ; ui_back ; menu_system ;;
+        11) clear ; clean ;;
+        12) clear ; menu-update ;;
+        13) clear ; status ;;
+        14) clear ; diag ;;
+        15) clear ; menu-hardening ;;
+        16) clear ; menu-ipban ;;
+        17) clear ; menu-reinstall ;;
+        18) clear ; uninstall ;;
         0|x|X) clear ; menu ;;
         *) err "Invalid option."; sleep 1; menu_system ;;
     esac

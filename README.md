@@ -22,7 +22,7 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   `/var/log/badvpn-build.log`; if both builds fail, the installer prints the
   last lines and continues — only UDPGW stays unavailable.
 - **SlowDNS (SSH over DNS)**: DNSTT server on udp/53 (udp/5300 is redirected to it) -> Dropbear, for networks that only allow DNS. Includes install/repair, key management, service control, and ready-to-share client config.
-- **UDP Custom (ziVPN)**: UDP tunnelling server for the ziVPN Tunnel app. Menu: System -> 12. Binary from `zahidbd2/udp-zivpn` v1.4.9 (`/usr/local/bin/zivpn`), config in `/etc/zivpn/config.json`, service `zivpn.service`. Default `listen` is `:36712` (a single free high port). A range (e.g. `20000-30000`) also works; the menu refuses one that includes udp/53 or 5300, which SlowDNS needs. **Every SSH account works in ZiVPN too, with the same password**: the password list is rebuilt from the active SSH accounts whenever one is created, renewed, recovered, expired or deleted (`zivpn-sync` does it by hand), and the account details shown on screen and sent to Telegram include the ZiVPN block. ZiVPN has no usernames, so Limit IP is not enforced there. Extra passwords outside the SSH accounts are set in the menu (`/etc/ssh-only/zivpn-extra`); `zi`, the app's public default, is always refused. zivpn restarts only when the list changes, which drops connected ZiVPN users for a moment. The config holds customer passwords, so it is `chmod 600`.
+- **UDP Custom (ziVPN)**: UDP tunnelling server for the ziVPN Tunnel app. Menu: System -> 7. Binary from `zahidbd2/udp-zivpn` v1.4.9 (`/usr/local/bin/zivpn`), config in `/etc/zivpn/config.json`, service `zivpn.service`. Default `listen` is `:36712` (a single free high port). A range (e.g. `20000-30000`) also works; the menu refuses one that includes udp/53 or 5300, which SlowDNS needs. **Every SSH account works in ZiVPN too, with the same password**: the password list is rebuilt from the active SSH accounts whenever one is created, renewed, recovered, expired or deleted (`zivpn-sync` does it by hand), and the account details shown on screen and sent to Telegram include the ZiVPN block. ZiVPN has no usernames, so Limit IP is not enforced there. Extra passwords outside the SSH accounts are set in the menu (`/etc/ssh-only/zivpn-extra`); `zi`, the app's public default, is always refused. zivpn restarts only when the list changes, which drops connected ZiVPN users for a moment. The config holds customer passwords, so it is `chmod 600`.
 
   Note on `1-65535`: that range includes the ports SlowDNS and BadVPN use. The
   panel warns about it, and menu option 4 lets you set a narrower range (for
@@ -36,10 +36,10 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   on the plain ports 80/8080/2082/8880. On port 80, `/.well-known/acme-challenge/`
   goes to nginx too, so certificates are issued and renewed without stopping
   anything.
-- **Xray (VMess, VLESS, Trojan, Shadowsocks)**: separate accounts per protocol, each with its own expiry and Limit IP (menu 12-15). WebSocket on every HAProxy port with any path that contains the protocol name (custom path), any Host/SNI (bug host) and an optional payload request first; REALITY on 443 for VLESS, Trojan and VMess. SlowDNS is SSH only (no Xray over SlowDNS). See [Xray](#xray-vmess-vless-trojan-shadowsocks).
-- **Anti-Abuse / Auto Ban IP** (menu 20): bans addresses guessing SSH/Dropbear passwords automatically (5 failures in 10 minutes -> 15 minutes, again within 24 h -> 24 h), manual bans of 5 min / 15 min / 1 h / 6 h / 24 h / 7 days / permanent / custom, a whitelist, a per-address connection-flood guard, an outgoing SMTP (port 25) block, and an optional BitTorrent block for Xray. See [Anti-Abuse](#anti-abuse-auto-ban-ip).
-- **NoobzVPN**: accounts for the NoobzVPN app (menu 18) on TCP 2086 and SSL 2087, with expiry, device limit, quota, lock and trial, also in the website API. See [NoobzVPN](#noobzvpn).
-- **WireGuard**: kernel WireGuard on udp 51820 (menu 19): one key pair per account, client config and QR code, expiry, quota, lock, new keys and trial, also in the website API. See [WireGuard](#wireguard).
+- **Xray (VMess, VLESS, Trojan, Shadowsocks)**: separate accounts per protocol, each with its own expiry and Limit IP (menu 7-10). WebSocket on every HAProxy port with any path that contains the protocol name (custom path), any Host/SNI (bug host) and an optional payload request first; REALITY on 443 for VLESS, Trojan and VMess. SlowDNS is SSH only (no Xray over SlowDNS). See [Xray](#xray-vmess-vless-trojan-shadowsocks).
+- **Anti-Abuse / Auto Ban IP** (menu 17): bans addresses guessing SSH/Dropbear passwords automatically (5 failures in 10 minutes -> 15 minutes, again within 24 h -> 24 h), manual bans of 5 min / 15 min / 1 h / 6 h / 24 h / 7 days / permanent / custom, a whitelist, a per-address connection-flood guard, an outgoing SMTP (port 25) block, and an optional BitTorrent block for Xray. See [Anti-Abuse](#anti-abuse-auto-ban-ip).
+- **NoobzVPN**: accounts for the NoobzVPN app (menu 5) on TCP 2086 and SSL 2087, with expiry, device limit, quota, lock and trial, also in the website API. See [NoobzVPN](#noobzvpn).
+- **WireGuard**: kernel WireGuard on udp 51820 (menu 6): one key pair per account, client config and QR code, expiry, quota, lock, new keys and trial, also in the website API. See [WireGuard](#wireguard).
 - **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass. One SSH account covers every transport: OpenSSH, Dropbear, WS/TLS, SlowDNS (forwards to Dropbear), BadVPN UDPGW and ZiVPN (same password).
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
 - **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`: every 2 minutes each Dropbear/OpenSSH session is traced through HAProxy and the WS engine to the customer's real address; over the limit, the sessions from the extra addresses with the oldest connections are ended, so a phone that changed network keeps its new connection; `limit-ip-ssh --dry-run` shows what it sees), auto-expire daemon (`auto-expire`).
@@ -113,7 +113,7 @@ to Dropbear on `127.0.0.1:109`.
 
 ### Setup
 
-1. Open the panel: `menu` -> `9` (SlowDNS) -> `1` (Install / Repair).
+1. Open the panel: `menu` -> `18` (SlowDNS) -> `1` (Install / Repair).
 2. Set the NS zone, e.g. a subdomain you control such as `sd.example.com`
    (menu -> `2`).
 3. Point DNS at this server (at your domain provider):
@@ -175,8 +175,8 @@ Download the client binary for your users via menu -> `7`.
 | Xray REALITY (VLESS/Trojan/VMess) | 443 (split by SNI before TLS) |
 | Xray mKCP | udp 7101 (VMess), 7102 (VLESS, TLS), 7103 (Trojan, TLS) |
 | Xray internal | 10001-10007, 10011-10013, 10031-10033, 10041-10043, 10443 (Xray); 10022, 10080, 10082, 10444 (HAProxy); 127.0.0.1 only |
-| NoobzVPN | 2086 (TCP), 2087 (SSL); changeable in menu 18 -> 11 |
-| WireGuard | udp 51820; changeable in menu 19 -> 11 (clients use 10.66.0.0/16) |
+| NoobzVPN | 2086 (TCP), 2087 (SSL); changeable in menu 5 -> 11 |
+| WireGuard | udp 51820; changeable in menu 6 -> 11 (clients use 10.66.0.0/16) |
 
 Not yet included (needs its own component): OHP (9080/9088).
 
@@ -192,7 +192,7 @@ amd64; other architectures keep the standard Go engine
 HAProxy sends every port to it (`default_backend ssh_ws` -> 127.0.0.1:8888):
 plain 80/8080/2082/8880 and, after TLS, 443/447/8443/2083.
 
-`menu` -> `5` -> `15` (Mesin WS):
+`menu` -> `12` -> `9` (Mesin WS):
 
 - option 1 sends a normal WebSocket request, an `HTTP/69` request and an odd
   method to ports 80 and 443 and shows whether SSH answered behind each
@@ -219,52 +219,56 @@ Main menu:
 | 2 | Auto Bulk Create (SSH) |
 | 3 | Account Cleaner |
 | 4 | User Checker |
-| 5 | System Menu |
-| 6 | Backup / Restore |
-| 7 | Dropbear Manager |
-| 8 | Domain & Certificate |
-| 9 | SlowDNS (SSH over DNS) |
-| 11 | UDP Custom (ziVPN) |
-| 12 | VMess |
-| 13 | VLESS |
-| 14 | Trojan |
-| 15 | Shadowsocks |
-| 16 | Xray Settings (install / repair, REALITY SNI, status, Onering bug host) |
-| 17 | Website API (install, token, allowed IPs) |
-| 18 | NoobzVPN (accounts, install, ports) |
-| 19 | WireGuard (accounts, config / QR, install, port) |
-| 20 | Anti-Abuse (auto / manual IP ban, flood guard, SMTP and torrent block) |
-| 00 | Banner SSH (/etc/issue.net) |
-| 10 | Update Script (same as System -> 11) |
+| 5 | NoobzVPN (accounts, install, ports) |
+| 6 | WireGuard (accounts, config / QR, install, port) |
+| 7 | VMess |
+| 8 | VLESS |
+| 9 | Trojan |
+| 10 | Shadowsocks |
+| 11 | Xray Settings (install / repair, REALITY SNI, status, Onering bug host) |
+| 12 | System Menu |
+| 13 | Backup / Restore |
+| 14 | Dropbear Manager |
+| 15 | Domain & Certificate |
+| 16 | Website API (install, token, allowed IPs) |
+| 17 | Anti-Abuse (auto / manual IP ban, flood guard, SMTP and torrent block) |
+| 18 | SlowDNS (SSH over DNS) |
+| 19 | UDP Custom (ziVPN) |
+| 20 | Banner SSH (/etc/issue.net) |
+| 21 | Update Script (same as System -> 12) |
 
-Each Xray panel (12-15) has: create, trial (60m/2h/1d), delete, renew, list,
+The numbers run in the order shown: down the ACCOUNTS column (1-6), then
+XRAY (7-11), SERVER (12-17) and the bottom row (18-21). They changed in
+2026-12; before that, for example, System was 5 and SlowDNS 9.
+
+Each Xray panel (7-10) has: create, trial (60m/2h/1d), delete, renew, list,
 details with share links, live logins, lock / unlock, and quota / usage
 reset.
 
-System menu (`5`):
+System menu (`12`):
 
 | Key | Item |
 |-----|------|
 | 1 | Change Domain / Renew SSL |
 | 2 | Change DNS |
-| 3 | Speedtest |
-| 4 | Dropbear Version |
-| 5 | Change Timezone |
-| 6 | Service Status |
-| 7 | **Diagnosa Koneksi** (ports, services, firewall, key files) |
-| 8 | Telegram Setup |
-| 9 | SlowDNS |
-| 10 | Cache / Log Cleaner |
-| 11 | Update Script (scripts only, no reinstall) |
-| 12 | UDP Custom (ziVPN) |
-| 13 | Banner SSH |
-| 14 | Reinstall Script (re-run the full installer) |
-| 15 | Mesin WS (check / test / repair) |
-| 16 | Security Hardening (fail2ban / root login / squid) |
-| 17 | Uninstall Script |
-| 18 | Anti-Abuse / Auto Ban IP (same as main menu 20) |
+| 3 | Change Timezone |
+| 4 | Telegram Setup |
+| 5 | Dropbear Version |
+| 6 | SlowDNS |
+| 7 | UDP Custom (ziVPN) |
+| 8 | Banner SSH |
+| 9 | Mesin WS (check / test / repair) |
+| 10 | Speedtest |
+| 11 | Cache / Log Cleaner |
+| 12 | Update Script (scripts only, no reinstall) |
+| 13 | Service Status |
+| 14 | **Diagnosa Koneksi** (ports, services, firewall, key files) |
+| 15 | Security Hardening (fail2ban / root login / squid) |
+| 16 | Anti-Abuse / Auto Ban IP (same as main menu 17) |
+| 17 | Reinstall Script (re-run the full installer) |
+| 18 | Uninstall Script |
 
-If a VPN client cannot connect, run `menu` -> `5` -> `7` first: that screen shows
+If a VPN client cannot connect, run `menu` -> `12` -> `14` first: that screen shows
 which service is down or which port is not listening.
 
 ## HAProxy routing and certificates
@@ -315,7 +319,7 @@ standalone.
 
 ## Xray (VMess, VLESS, Trojan, Shadowsocks)
 
-Installed by the installer, or on an existing server from `menu` -> `16` ->
+Installed by the installer, or on an existing server from `menu` -> `11` ->
 `1` (`xray-setup install`). It downloads Xray-core v26.11.9 and refuses it
 unless the sha256 matches the value pinned in `scripts/lib/xray.sh`. Xray runs as
 the unprivileged `xray` user and listens on 127.0.0.1 only; HAProxy keeps
@@ -392,7 +396,7 @@ use a REALITY name (an SSH customer with the same bug host) still connects;
 it then runs through Xray, so prefer names your SSH customers do not use.
 While Xray is down, HAProxy sends REALITY names straight to its own TLS (a
 backup server), so those SSH customers keep connecting.
-Set the names in `menu` -> `16` -> `2`; the keys
+Set the names in `menu` -> `11` -> `2`; the keys
 (`/etc/ssh-only/xray/reality.conf`) are made once and kept in backups, since
 every REALITY client depends on them. VMess over REALITY needs an Xray-core
 app.
@@ -454,14 +458,14 @@ loopback addresses are blocked in Xray's routing.
 ## NoobzVPN
 
 Accounts for the NoobzVPN app (Play Store, `com.noobz.id.noobzvpn`), in
-menu 18. The server is NoobzVPN-Server 3.3.1-b by Noobz-ID: a proprietary
+menu 5. The server is NoobzVPN-Server 3.3.1-b by Noobz-ID: a proprietary
 binary from `github.com/noobz-id/noobzvpns`, pinned to the release commit
 and its sha256 (`noobz-setup` refuses any other download).
 
 - **Ports**: 2086 TCP (plain) and 2087 SSL (TLS), on IPv4 and IPv6. It
   cannot share 80/443 behind HAProxy: its handshake looks like any WebSocket
   upgrade, so nothing tells it apart from SSH WS. Change them in
-  menu 18 -> 11 (`noobz-setup ports TCP SSL`); customers then change the port
+  menu 5 -> 11 (`noobz-setup ports TCP SSL`); customers then change the port
   in the app.
 - **Certificate**: the panel's (Let's Encrypt once installed). `cert-deploy`
   copies each renewal in and restarts NoobzVPN, which reconnects its users
@@ -490,7 +494,7 @@ and its sha256 (`noobz-setup` refuses any other download).
 
 ## WireGuard
 
-Accounts for the WireGuard app (any platform), in menu 19. It is the
+Accounts for the WireGuard app (any platform), in menu 6. It is the
 kernel's WireGuard (`wireguard-tools` to manage it) on its own interface,
 `wg-nadia` (10.66.0.1/16), udp 51820.
 
@@ -499,7 +503,7 @@ kernel's WireGuard (`wireguard-tools` to manage it) on its own interface,
   so one account is one device. The panel makes the whole client config
   (menu: details shows it with a QR code; the API returns it); the client's
   private key is the account's secret and goes into backups with the rest.
-  "New keys" (menu 19 -> 8, API `rekeywireguard`) stops a leaked config.
+  "New keys" (menu 6 -> 8, API `rekeywireguard`) stops a leaked config.
 - **Sync**: `wg syncconf` makes the interface's peers match the active
   accounts after every change and every minute (`xp-wg`, from `expire-all`).
   Only what differs changes, so nobody else is disconnected. An expired,
@@ -530,7 +534,7 @@ and fields as the Potato Tunneling API (`/vps/sshvpn`, `/vps/vmessall`,
 (`/vps/wireguard`, `/vps/trialwireguard`, `/vps/checkconfigwireguard/{username}`,
 `/vps/rekeywireguard/{username}`, ...) and `/vps/info`.
 
-Install it from `menu` -> `17` -> `1`, then add your website server's IP
+Install it from `menu` -> `16` -> `1`, then add your website server's IP
 (`17` -> `4`). Documentation with every endpoint (Swagger UI, try-it-out):
 `https://<domain>/vps/docs/index.html`.
 
@@ -612,7 +616,7 @@ Everything in this section is optional and is **never applied by the
 installer**. It changes system security in ways that can affect existing
 clients, so it lives behind a menu you have to walk through:
 
-`menu` -> `5` (System) -> `16` (Security Hardening)
+`menu` -> `12` (System) -> `15` (Security Hardening)
 
 | Option | What it does | Risk |
 |--------|--------------|------|
@@ -628,7 +632,7 @@ The VPN accounts themselves always use the `nologin` shell, so
 
 ## Anti-Abuse (Auto Ban IP)
 
-`menu` -> `20` (or System -> `18`). Everything runs in one nftables table,
+`menu` -> `17` (or System -> `16`). Everything runs in one nftables table,
 `inet nadia_ban`, loaded by `nadia-ipban.service`; the command behind the
 menu is `ip-ban` (`ip-ban status`, `ip-ban list`, `ip-ban ban 1.2.3.4 15`,
 `ip-ban unban 1.2.3.4`). Bans are kernel set elements with a timeout, so
@@ -722,7 +726,7 @@ curl -sI -H 'Upgrade: websocket' -H 'Connection: Upgrade' http://SERVER_IP/ssh
 ss -tulpn | grep -E ':(80|443|8888)\b'
 ```
 
-`menu` -> `5` -> `7` (Diagnosa Koneksi) shows the same information per port.
+`menu` -> `12` -> `14` (Diagnosa Koneksi) shows the same information per port.
 
 ## Supported OS
 
@@ -826,13 +830,13 @@ Changes are checked with `squid -k parse` and applied with
 ## Cache & Log Cleaner
 
 Runs automatically every day through `clean.timer`. To run it manually or toggle
-the timer: `menu` -> `5` (System) -> `10` (Cache / Log Cleaner). Tunables live in
+the timer: `menu` -> `12` (System) -> `11` (Cache / Log Cleaner). Tunables live in
 `/etc/ssh-only/clean.conf` (log retention, tmp age, backup retention, journal cap).
 
 ## Updating
 
 Once installed on a VPS you do not need to reinstall to get new versions. Open
-`menu` -> `5` (System) -> `11` (Update Script) and choose:
+`menu` -> `12` (System) -> `12` (Update Script) and choose:
 
 - **Check for update** — compares the installed revision with GitHub `main`;
   offers to update when a newer one exists.
@@ -867,7 +871,7 @@ the cause is fixed.
 ## Reinstalling
 
 `Update Script` replaces only the scripts. Use **Reinstall Script**
-(`menu` -> `5` -> `12`) when you actually want the installer to run again and
+(`menu` -> `12` -> `17`) when you actually want the installer to run again and
 reconfigure the machine: packages, SSH ports, Dropbear, Nginx, HAProxy (SNI),
 certificates, SlowDNS, BadVPN UDPGW, OpenVPN, Telegram and the timers.
 

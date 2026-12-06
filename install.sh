@@ -937,7 +937,7 @@ ISSUE_EOF
   else
     print_warn "Dropbear ${got:-tidak diketahui} is running, expected ${DROPBEAR_VERSION}."
     print_info "Check: /usr/sbin/dropbear -V   and   which -a dropbear"
-    print_info "Rebuild it from the menu: System -> 4 (Dropbear Version)."
+    print_info "Rebuild it from the menu: System -> 5 (Dropbear Version)."
   fi
 }
 
@@ -1234,7 +1234,7 @@ else
   chmod 644 /etc/ssh-only/xray.crt
   chmod 600 /etc/ssh-only/xray.key
   print_success "Self-signed certificate created."
-  print_info "Re-run 'menu > 8 > 2' (Domain & Certificate > Renew) later for a real one."
+  print_info "Re-run 'menu > 15 > 2' (Domain & Certificate > Renew) later for a real one."
 fi
 
 nginx_install_logic() {
@@ -1882,7 +1882,7 @@ ovpn_pam_setup
 # --- SlowDNS (DNSTT, udp/53 + 5300) and UDP Custom (zivpn) ---
 # The README lists both as part of the stack, so they are installed here
 # instead of being left for someone to trigger by hand from the menus
-# (menu 9 and System -> 12). Both are optional: a failure is reported and the
+# (menu 18 and System -> 7). Both are optional: a failure is reported and the
 # install carries on. Details are still managed from those menus.
 arch_go() {
   case "$(uname -m)" in
@@ -1926,7 +1926,7 @@ slowdns_auto_install() {
     if [[ ! -x /usr/local/bin/dnstt-server ]] && ! fetch_binary \
       "https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}/bin/dnstt/dnstt-server-linux-${arch}" \
       /usr/local/bin/dnstt-server; then
-      print_warn "SlowDNS: download failed; install it later from menu 9."
+      print_warn "SlowDNS: download failed; install it later from menu 18."
       return 0
     fi
     print_success "SlowDNS: dnstt-server installed."
@@ -1951,14 +1951,14 @@ slowdns_auto_install() {
   [[ -f /etc/slowdns/slowdns.conf ]] && zone=$(grep -E '^NSDOMAIN=' /etc/slowdns/slowdns.conf | cut -d= -f2-)
   if [[ -z "$zone" ]]; then
     print_warn "SlowDNS not started: no NS zone set yet."
-    print_info "Set it once with: menu -> 9 (SlowDNS) -> 2 (Set domain)."
+    print_info "Set it once with: menu -> 18 (SlowDNS) -> 2 (Set domain)."
     return 0
   fi
 
   # The unit is written by the SlowDNS menu script; without it there is
   # nothing to start, so say what to run instead of failing silently.
   if [[ ! -f /etc/systemd/system/slowdns.service ]]; then
-    print_warn "SlowDNS not started: finish it from menu -> 9 -> 1 (Install/Repair)."
+    print_warn "SlowDNS not started: finish it from menu -> 18 -> 1 (Install/Repair)."
     return 0
   fi
 
@@ -1999,7 +1999,7 @@ udpcustom_auto_install() {
     if ! fetch_binary \
       "https://github.com/zahidbd2/udp-zivpn/releases/download/udp-zivpn_1.4.9/udp-zivpn-linux-${arch}" \
       /usr/local/bin/zivpn; then
-      print_warn "UDP Custom: download failed; install it later from System -> 12."
+      print_warn "UDP Custom: download failed; install it later from System -> 7."
       return 0
     fi
     print_success "UDP Custom: zivpn installed."
@@ -2014,11 +2014,11 @@ udpcustom_auto_install() {
 
   # Do NOT default to 1-65535: that range swallows udp/53 and udp/5300, so
   # SlowDNS could no longer bind. One free high port by default; change it in
-  # System -> 12 -> 4 if a wider range is wanted.
+  # System -> 7 -> 4 if a wider range is wanted.
   local port="36712"
   if [[ ! -f /etc/zivpn/config.json ]]; then
     # Random password: "zi", the ziVPN app's public default, let anyone use
-    # the server. Change it in System -> 12.
+    # the server. Change it in System -> 7.
     local zpass; zpass=$(tr -dc 'a-z0-9' </dev/urandom | head -c 10)
     # Created private: it will hold every customer's password.
     ( umask 077
@@ -2033,7 +2033,7 @@ udpcustom_auto_install() {
 EOF
     )
     chmod 600 /etc/zivpn/config.json
-    print_info "UDP Custom password: ${zpass} (System -> 12 to change it)."
+    print_info "UDP Custom password: ${zpass} (System -> 7 to change it)."
   else
     port=$(sed -n 's/.*"listen"[[:space:]]*:[[:space:]]*":\([^"]*\)".*/\1/p' /etc/zivpn/config.json | head -1)
     [[ -z "$port" ]] && port="(dari config)"
@@ -2085,9 +2085,9 @@ udpcustom_auto_install
 # Optional like SlowDNS: a failure is reported and the install carries on.
 print_info "Installing Xray (VMess, VLESS, Trojan, Shadowsocks, REALITY)..."
 if /usr/local/sbin/xray-setup install; then
-  print_success "Xray ready: accounts in menu 12-15, settings in menu 16."
+  print_success "Xray ready: accounts in menu 7-10, settings in menu 11."
 else
-  print_warn "Xray not installed; retry from menu -> 16 -> 1."
+  print_warn "Xray not installed; retry from menu -> 11 -> 1."
 fi
 
 # --- NoobzVPN (TCP 2086, SSL 2087) ---
@@ -2096,9 +2096,9 @@ fi
 # 127.0.0.1, and gives it the panel's certificate. Optional like Xray.
 print_info "Installing NoobzVPN..."
 if /usr/local/sbin/noobz-setup install; then
-  print_success "NoobzVPN ready: accounts in menu 18."
+  print_success "NoobzVPN ready: accounts in menu 5."
 else
-  print_warn "NoobzVPN not installed; retry from menu -> 18 -> 10."
+  print_warn "NoobzVPN not installed; retry from menu -> 5 -> 10."
 fi
 
 # --- WireGuard (udp 51820) ---
@@ -2107,9 +2107,9 @@ fi
 # server's local services and private networks. Optional like NoobzVPN.
 print_info "Installing WireGuard..."
 if /usr/local/sbin/wg-setup install; then
-  print_success "WireGuard ready: accounts in menu 19."
+  print_success "WireGuard ready: accounts in menu 6."
 else
-  print_warn "WireGuard not installed; retry from menu -> 19 -> 10."
+  print_warn "WireGuard not installed; retry from menu -> 6 -> 10."
 fi
 
 # --- Squid Proxy (3128) ---

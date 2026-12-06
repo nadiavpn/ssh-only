@@ -108,13 +108,13 @@ reshap=$(svc_badge haproxy)
 resovpn=$(svc_badge openvpn-server@server-tcp-1194)
 ressd=$(svc_badge slowdns)
 resudp=$(svc_badge zivpn)
-# Xray is optional (installed from menu 16): show it only once it exists.
+# Xray is optional (installed from menu 11): show it only once it exists.
 resxray=""
 [[ -f /etc/systemd/system/xray.service ]] && resxray=$(svc_badge xray)
-# NoobzVPN too (menu 18).
+# NoobzVPN too (menu 5).
 resnz=""
 [[ -f /etc/systemd/system/noobzvpns.service ]] && resnz=$(svc_badge noobzvpns)
-# And WireGuard (menu 19).
+# And WireGuard (menu 6).
 reswg=""
 [[ -f /etc/systemd/system/nadia-wg.service ]] && reswg=$(svc_badge nadia-wg)
 xr_count() { local n; n=$(db_query "SELECT COUNT(*) FROM accounts WHERE protocol='$1' AND status='active';" 2>/dev/null); echo "${n:-0}"; }
@@ -229,14 +229,15 @@ draw_landscape() {
   row $BOX_IN " $(fit "$wgd" 14) $(fit "$ugw" 14)"
   bar "├" "┤" "${m1}:┬" "$(( m1 + 1 + m2 )):┬"
   row $m1 "$(head3 "ACCOUNTS")"               $m2 "$(head3 "XRAY")"                 $m3 "$(head3 "SERVER")"
-  row $m1 "$(opt 1 "SSH • UDP • SlowDNS")"    $m2 "$(opt 12 "VMess")"               $m3 "$(opt 5 "System Menu")"
-  row $m1 "$(opt 2 "Bulk Create SSH")"        $m2 "$(opt 13 "VLESS")"               $m3 "$(opt 6 "Backup / Restore")"
-  row $m1 "$(opt 3 "Account Cleaner")"        $m2 "$(opt 14 "Trojan")"              $m3 "$(opt 7 "Dropbear Manager")"
-  row $m1 "$(opt 4 "User Checker")"           $m2 "$(opt 15 "Shadowsocks")"         $m3 "$(opt 8 "Domain & Cert")"
-  row $m1 "$(opt 18 "NoobzVPN")"             $m2 "$(opt 16 "Xray Settings")"       $m3 "$(opt 17 "Website API")"
-  row $m1 "$(opt 19 "WireGuard")"            $m2 ""                                $m3 "$(opt 20 "Anti-Abuse")"
+  # Numbered down each column, left to right: 1-6, 7-11, 12-17, then 18-21.
+  row $m1 "$(opt 1 "SSH • UDP • SlowDNS")"    $m2 "$(opt 7 "VMess")"                $m3 "$(opt 12 "System Menu")"
+  row $m1 "$(opt 2 "Bulk Create SSH")"        $m2 "$(opt 8 "VLESS")"                $m3 "$(opt 13 "Backup / Restore")"
+  row $m1 "$(opt 3 "Account Cleaner")"        $m2 "$(opt 9 "Trojan")"               $m3 "$(opt 14 "Dropbear Manager")"
+  row $m1 "$(opt 4 "User Checker")"           $m2 "$(opt 10 "Shadowsocks")"         $m3 "$(opt 15 "Domain & Cert")"
+  row $m1 "$(opt 5 "NoobzVPN")"               $m2 "$(opt 11 "Xray Settings")"       $m3 "$(opt 16 "Website API")"
+  row $m1 "$(opt 6 "WireGuard")"              $m2 ""                                $m3 "$(opt 17 "Anti-Abuse")"
   bar "├" "┤" "${m1}:┴" "$(( m1 + 1 + m2 )):┴"
-  row $BOX_IN "$(opt 9 "SlowDNS")  $(opt 11 "ZiVPN")  $(opt 00 "Banner")  $(opt 10 "Update")  $(opt x "Exit")"
+  row $BOX_IN "$(opt 18 "SlowDNS")  $(opt 19 "ZiVPN")  $(opt 20 "Banner")  $(opt 21 "Update")  $(opt x "Exit")"
   bar "╰" "╯"
 }
 
@@ -275,33 +276,33 @@ draw_portrait() {
   [[ -n "$reswg" ]] && ui_status "WireGuard" "$reswg"
   ui_rule
   ui_label "ACCOUNTS"
-  ui_opt 1 "SSH • UDP • SlowDNS Panel"
-  ui_opt 2 "Auto Bulk Create (SSH)"
-  ui_opt 3 "Account Cleaner"
-  ui_opt 4 "User Checker"
-  ui_opt 18 "NoobzVPN"
-  ui_opt 19 "WireGuard"
+  ui_opt 1  "SSH • UDP • SlowDNS Panel"
+  ui_opt 2  "Auto Bulk Create (SSH)"
+  ui_opt 3  "Account Cleaner"
+  ui_opt 4  "User Checker"
+  ui_opt 5  "NoobzVPN"
+  ui_opt 6  "WireGuard"
   ui_rule
   ui_label "XRAY (WS • REALITY)"
-  ui_opt 12 "VMess"
-  ui_opt 13 "VLESS"
-  ui_opt 14 "Trojan"
-  ui_opt 15 "Shadowsocks"
-  ui_opt 16 "Xray Settings (install / REALITY)"
+  ui_opt 7  "VMess"
+  ui_opt 8  "VLESS"
+  ui_opt 9  "Trojan"
+  ui_opt 10 "Shadowsocks"
+  ui_opt 11 "Xray Settings (install / REALITY)"
   ui_rule
   ui_label "SERVER"
-  ui_opt 5 "System Menu"
-  ui_opt 6 "Backup / Restore"
-  ui_opt 7 "Dropbear Manager"
-  ui_opt 8 "Domain & Certificate"
-  ui_opt 17 "Website API (token / allowed IPs)"
-  ui_opt 20 "Anti-Abuse (Auto Ban IP)"
+  ui_opt 12 "System Menu"
+  ui_opt 13 "Backup / Restore"
+  ui_opt 14 "Dropbear Manager"
+  ui_opt 15 "Domain & Certificate"
+  ui_opt 16 "Website API (token / allowed IPs)"
+  ui_opt 17 "Anti-Abuse (Auto Ban IP)"
   ui_rule
   ui_label "SERVICES & UPDATES"
-  ui_opt 9 "SlowDNS (SSH over DNS)"
-  ui_opt 11 "UDP Custom (ZiVPN)"
-  ui_opt 00 "Banner SSH"
-  ui_opt 10 "Update Script"
+  ui_opt 18 "SlowDNS (SSH over DNS)"
+  ui_opt 19 "UDP Custom (ZiVPN)"
+  ui_opt 20 "Banner SSH"
+  ui_opt 21 "Update Script"
   ui_rule
   ui_opt x "Exit"
   ui_foot
@@ -330,23 +331,23 @@ case $mm in
 2) clear ; add-bulk ;;
 3) clear ; delall ;;
 4) clear ; cek-user ;;
-5) clear ; menu-system ;;
-6) clear ; menu-backup ;;
-7) clear ; menu-dropbear ;;
-8) clear ; menu-host ;;
-9) clear ; menu-slowdns ;;
-11) clear ; menu-udpcustom ;;
-12) clear ; menu-xray vmess ;;
-13) clear ; menu-xray vless ;;
-14) clear ; menu-xray trojan ;;
-15) clear ; menu-xray shadowsocks ;;
-16) clear ; menu-xray settings ;;
-17) clear ; menu-api ;;
-18) clear ; menu-noobz ;;
-19) clear ; menu-wg ;;
-20) clear ; menu-ipban ;;
+5) clear ; menu-noobz ;;
+6) clear ; menu-wg ;;
+7) clear ; menu-xray vmess ;;
+8) clear ; menu-xray vless ;;
+9) clear ; menu-xray trojan ;;
+10) clear ; menu-xray shadowsocks ;;
+11) clear ; menu-xray settings ;;
+12) clear ; menu-system ;;
+13) clear ; menu-backup ;;
+14) clear ; menu-dropbear ;;
+15) clear ; menu-host ;;
+16) clear ; menu-api ;;
+17) clear ; menu-ipban ;;
+18) clear ; menu-slowdns ;;
+19) clear ; menu-udpcustom ;;
+20) clear ; menu-banner ;;
+21) clear ; menu-update ;;
 x|X) clear ; exit 0 ;;
-00) clear ; menu-banner ;;
-10) clear ; menu-update ;;
 *) echo "Invalid option, please try again." ; sleep 1 ; menu ;;
 esac

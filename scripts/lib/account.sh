@@ -48,7 +48,7 @@ acc_locked() { acc_lock || return 1; "$@"; local rc=$?; acc_unlock; return $rc; 
 # ---- UDP (ZiVPN) ----
 # ZiVPN logs in with a password only, checked against the list in its
 # config.json. That list is rebuilt from the database: the password of every
-# active SSH account, plus any set by hand in System -> 12 (ZIVPN_EXTRA). So
+# active SSH account, plus any set by hand in System -> 7 (ZIVPN_EXTRA). So
 # an SSH account also works in the ZiVPN app with the same password, and
 # stops working there when it expires or is deleted. ZiVPN has no usernames,
 # so Limit IP cannot be enforced on it.

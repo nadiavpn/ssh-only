@@ -36,7 +36,7 @@ show_example() {
   echo " Every endpoint: https://${d}/vps/docs/index.html"
   if ! openssl verify -untrusted /etc/haproxy/haproxy.pem /etc/haproxy/haproxy.pem >/dev/null 2>&1; then
     echo -e " ${YELLOW}The certificate is self-signed for now: use http:// until a"
-    echo -e " Let's Encrypt certificate is installed (menu 8).${NC}"
+    echo -e " Let's Encrypt certificate is installed (menu 15).${NC}"
   fi
   ui_foot
   pause
