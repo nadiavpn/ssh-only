@@ -27,7 +27,12 @@ if grep -qs '^frontend dns_mux' /etc/haproxy/haproxy.cfg; then
 else
   SD_FWD="127.0.0.1:109"
 fi
-# Static dnstt builds (net2share mirrors upstream bamsoftware dnstt)
+# dnstt-server: upstream v1.20260501.0 built by this project (see
+# bin/dnstt/README.md; it no longer stops answering after a sendto error).
+# dnstt-client: net2share's static build of the previous release; the
+# protocol did not change between them.
+SD_VERSION="v1.20260501.0"
+SD_SERVER_BASE="https://raw.githubusercontent.com/nadiavpn/ssh-only/main/bin/dnstt"
 SD_RELEASE_BASE="https://github.com/net2share/dnstt/releases/download/latest"
 
 sd_arch() {
@@ -46,6 +51,17 @@ sd_public_key() { cat "$SD_PUB" 2>/dev/null; }
 
 sd_service_active() { svc_active slowdns; }
 
+# The pinned build, or an older one (option 6 replaces it).
+sd_bin_version() {
+  local arch; arch="$(sd_arch)"
+  [[ -x "$SD_BIN" ]] || { echo "not installed"; return; }
+  if [[ -n "$arch" ]] && asset_ok "$SD_BIN" "dnstt-server-linux-${arch}"; then
+    echo "$SD_VERSION"
+  else
+    echo "older build (option 6 updates it)"
+  fi
+}
+
 # --------------------------------------------------------
 sd_download_bin() {
   local arch name url tmp
@@ -55,10 +71,10 @@ sd_download_bin() {
     return 1
   fi
   name="dnstt-server-linux-${arch}"
-  url="${SD_RELEASE_BASE}/${name}"
+  url="${SD_SERVER_BASE}/${name}"
   tmp="$(mktemp)"
 
-  info "Downloading dnstt-server (${arch})..."
+  info "Downloading dnstt-server ${SD_VERSION} (${arch})..."
   if ! curl -fsSL "$url" -o "$tmp"; then
     err "Download failed: $url"
     rm -f "$tmp"; return 1
@@ -207,6 +223,8 @@ sd_show_client_config() {
   echo -e " ${WHITE}Create a subdomain that delegates to this server:${NC}"
   echo -e "  ${CYAN}A${NC}    ns-slow.${dom#*.}  ->  ${ip}   (name server host)"
   echo -e "  ${CYAN}NS${NC}   ${dom}  ->  ns-slow.${dom#*.}"
+  echo -e " ${YELLOW}Cloudflare:${NC} the A record must be ${WHITE}DNS only${NC} (grey cloud); a proxied"
+  echo -e " name server host never reaches this server."
   echo -e " ${YELLOW}Note:${NC} NS changes can take up to a few hours to propagate."
   ui_foot
   ui_back
@@ -279,6 +297,11 @@ sd_install() {
       ui_back; return
     fi
     sd_write_conf "$dom"
+  elif [[ "$(grep -E '^FORWARD=' "$SD_CONF" | tail -1 | cut -d= -f2-)" != "$SD_FWD" ]]; then
+    # A FORWARD with nothing behind it (dns_mux gone from haproxy.cfg) left
+    # every SlowDNS stream dead, and Repair kept it: rewrite, keep the zone.
+    info "Forward target fixed: ${SD_FWD}."
+    sd_write_conf "$(sd_domain)"
   fi
 
   sd_write_unit
@@ -365,6 +388,10 @@ sd_uninstall() {
   sd_fw_del
   rm -rf "$SD_DIR"
   rm -f "$SD_BIN" "$SD_CLIENT_BIN"
+  # Both read slowdns.conf: net-guard drops the udp/5300 redirect and
+  # haproxy-cfg the dns_mux frontend (a reload, not a restart).
+  [[ -x /usr/local/sbin/net-guard ]] && /usr/local/sbin/net-guard >/dev/null 2>&1
+  [[ -x /usr/local/sbin/haproxy-cfg ]] && /usr/local/sbin/haproxy-cfg >/dev/null 2>&1
   ok "SlowDNS removed."
   sleep 1
 }
@@ -378,6 +405,7 @@ menu_slowdns() {
     if sd_installed; then
       ui_status "Service" "$(svc_badge slowdns)  ${CYAN}udp/${SD_PORTS} -> ${SD_FWD}${NC}"
       ui_kv "Zone" "$(sd_domain | sed 's/^$/not set/')" "$CYAN"
+      ui_kv "dnstt" "$(sd_bin_version)" "$CYAN"
     else
       ui_kv "Status" "Not installed" "$RED"
     fi

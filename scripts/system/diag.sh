@@ -32,6 +32,21 @@ check_port() {
   fi
 }
 
+# Nothing listens on SlowDNS's PORT2 (5300): net-guard redirects it to PORT
+# (53), so the socket check above always said CLOSED. Check the rule instead.
+check_slowdns_redirect() {
+  local f=/etc/slowdns/slowdns.conf p1 p2
+  [[ -f "$f" ]] || return 0
+  p1=$(sed -n 's/^PORT=\([0-9]\{1,5\}\)$/\1/p' "$f" | tail -1)
+  p2=$(sed -n 's/^PORT2=\([0-9]\{1,5\}\)$/\1/p' "$f" | tail -1)
+  [[ -n "$p1" && -n "$p2" && "$p1" != "$p2" ]] || return 0
+  if nft list table inet ssh_only_guard 2>/dev/null | grep -qE "udp dport ${p2} redirect to :${p1}([^0-9]|$)"; then
+    printf " ${WHITE}%-18s${NC} ${GREEN}[ REDIR ]${NC} udp/%s -> udp/%s\n" "SlowDNS ${p2}" "$p2" "$p1"
+  else
+    printf " ${WHITE}%-18s${NC} ${RED}[ NO REDIR ]${NC} udp/%s (jalankan: net-guard)\n" "SlowDNS ${p2}" "$p2"
+  fi
+}
+
 diag() {
   clear
   ui_header "DIAGNOSA KONEKSI"
@@ -87,7 +102,7 @@ diag() {
   check_port tcp 8888 "WS direct"
   check_port tcp 8081 "API ssh-ws"
   check_port udp 53 SlowDNS
-  check_port udp 5300 "SlowDNS 5300"
+  check_slowdns_redirect
   check_port tcp 7100 "UDPGW 7100"
   check_port tcp 7200 "UDPGW 7200"
   check_port tcp 7300 "UDPGW 7300"

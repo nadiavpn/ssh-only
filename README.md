@@ -145,6 +145,13 @@ Download the client binary for your users via menu -> `7`.
   your provider firewall blocks these ports, open them there.
 - Keys live in `/etc/slowdns/` (`server.key`, `server.pub`). Regenerating keys
   invalidates existing client configs.
+- `dnstt-server` is upstream dnstt v1.20260501.0, built by this project
+  ([bin/dnstt](bin/dnstt/README.md), checksums pinned). Older builds could
+  keep running without answering after a send error; the SlowDNS panel shows
+  which build is installed, and option `6` replaces an older one (it restarts
+  SlowDNS, so connected SlowDNS users reconnect).
+- With Cloudflare DNS, the name server's A record must be **DNS only** (grey
+  cloud).
 
 ## Port map
 
