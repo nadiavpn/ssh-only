@@ -33,6 +33,12 @@ maxconn=$(awk '/^global/{g=1; next} /^[^[:space:]]/{g=0} g && $1=="maxconn"{prin
 XRAY_ON=0
 if xr_installed && xr_reality_valid; then XRAY_ON=1; fi
 
+# dns_mux exists only while SlowDNS forwards to it (see render). New SlowDNS
+# installs forward to Dropbear directly (menu-slowdns picks 109 when there
+# is no dns_mux).
+DNS_MUX_ON=0
+if grep -qxF "FORWARD=127.0.0.1:${XR_PORT_DNS_MUX}" /etc/slowdns/slowdns.conf 2>/dev/null; then DNS_MUX_ON=1; fi
+
 # The HTTP API for websites (api-setup), on a Unix socket only HAProxy can
 # reach. Its paths start with /vps/.
 API_ON=0
@@ -275,14 +281,6 @@ EOF
     use_backend xr_xh_trojan if !grpc { path_beg -i /trojan-xhttp }
     default_backend xr_h2_none
 
-# SlowDNS (SSH only): dnstt may forward here, on servers where it used to
-# carry Xray as well. Every stream goes to Dropbear: Xray over SlowDNS was
-# removed. Kept so those servers need no SlowDNS restart.
-frontend dns_mux
-    bind 127.0.0.1:${XR_PORT_DNS_MUX}
-    mode tcp
-    default_backend ssh_direct
-
 backend tls_local
     mode tcp
     server tls_node 127.0.0.1:${XR_PORT_TLS_LOCAL} send-proxy-v2
@@ -372,6 +370,19 @@ backend xr_ss
 
 EOF
   fi
+  if (( DNS_MUX_ON )); then
+    cat <<EOF
+# SlowDNS (SSH only): dnstt forwards here on servers set up while Xray rode
+# on SlowDNS (removed). Every stream goes to Dropbear. Kept so those servers
+# need no SlowDNS restart; not tied to Xray, so SSH over SlowDNS keeps
+# working whether or not Xray is installed.
+frontend dns_mux
+    bind 127.0.0.1:${XR_PORT_DNS_MUX}
+    mode tcp
+    default_backend ssh_direct
+
+EOF
+  fi
   if (( API_ON )); then
     cat <<EOF
 # HTTP API (api-setup). The TCP frontends hand the stream over as HTTP.
@@ -404,8 +415,13 @@ EOF
 
 if [[ "$mode" == "--print" ]]; then render; exit 0; fi
 
-# The loopback ports the Xray routes add, each held by nothing or by HAProxy.
-internal_ports() { (( XRAY_ON )) && echo "${XR_PORT_TLS_LOCAL} ${XR_PORT_WS_HTTP} ${XR_PORT_H2} ${XR_PORT_DNS_MUX}"; }
+# The loopback ports the Xray routes and dns_mux add, each held by nothing
+# or by HAProxy.
+internal_ports() {
+  (( XRAY_ON )) && echo "${XR_PORT_TLS_LOCAL} ${XR_PORT_WS_HTTP} ${XR_PORT_H2}"
+  (( DNS_MUX_ON )) && echo "${XR_PORT_DNS_MUX}"
+  return 0
+}
 port_owner() { ss -ltnpH "( sport = :$1 )" 2>/dev/null | grep -o 'users:(("[^"]*"' | head -1 | cut -d'"' -f2; }
 
 ports_free() {
@@ -413,7 +429,7 @@ ports_free() {
   for p in $(internal_ports); do
     o=$(port_owner "$p")
     if [[ -n "$o" && "$o" != "haproxy" ]]; then
-      err "127.0.0.1:${p} is already used by ${o}; HAProxy needs it for the Xray routes."
+      err "127.0.0.1:${p} is already used by ${o}; HAProxy needs it (Xray routes or dns_mux)."
       bad=1
     fi
   done

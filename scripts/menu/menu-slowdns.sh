@@ -19,8 +19,9 @@ SD_UNIT="/etc/systemd/system/slowdns.service"
 SD_PORT="53"            # primary: public udp/53 (the NS delegation target)
 SD_PORT2="5300"         # secondary: udp/5300, redirected to PORT by net-guard
 SD_PORTS="${SD_PORT} ${SD_PORT2}"
-# Forward target: Dropbear, or HAProxy's dns_mux once Xray is installed
-# (it hands every stream to Dropbear: SlowDNS is SSH only, no Xray).
+# Forward target: Dropbear, or HAProxy's dns_mux where it still exists
+# (servers set up while Xray rode on SlowDNS; haproxy-cfg keeps it only
+# while SlowDNS forwards there, and it hands every stream to Dropbear).
 if grep -qs '^frontend dns_mux' /etc/haproxy/haproxy.cfg; then
   SD_FWD="127.0.0.1:10022"
 else

@@ -392,8 +392,11 @@ app.
 
 **SlowDNS.** SSH only: Xray over SlowDNS was removed (2026-12), so Xray
 accounts have no SlowDNS link. Where dnstt still forwards to HAProxy's
-`dns_mux` (127.0.0.1:10022), it hands every stream to Dropbear. The API keeps
-`link.slowdns` and `port.slowdns` for compatibility, always empty.
+`dns_mux` (127.0.0.1:10022), it hands every stream to Dropbear; `haproxy-cfg`
+keeps `dns_mux` while `/etc/slowdns/slowdns.conf` forwards there, with or
+without Xray, and new SlowDNS installs forward to Dropbear (109) directly.
+The API keeps `link.slowdns` and `port.slowdns` for compatibility, always
+empty.
 
 **TLS certificate and `allowInsecure`.** The TLS links use SNI = the domain.
 Customers who put a bug host as SNI fail the certificate check unless the app
