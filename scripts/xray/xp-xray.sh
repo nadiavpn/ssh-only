@@ -25,7 +25,7 @@ run() {
   while IFS=$'\x1f' read -r p u; do
     [[ -n "$u" ]] || continue
     xr_proto_ok "$p" && valid_username "$u" || continue
-    [[ "$(db_query "UPDATE accounts SET status='expired', note='', updated_at=strftime('%s','now')
+    [[ "$(db_query "UPDATE accounts SET status='expired', note=CASE WHEN note='locked' THEN 'locked' ELSE '' END, updated_at=strftime('%s','now')
                     WHERE protocol='${p}' AND username='$(sql_escape "$u")'
                       AND status IN ('active','suspended') AND expired_at < ${now};
                     SELECT changes();")" == "1" ]] || continue

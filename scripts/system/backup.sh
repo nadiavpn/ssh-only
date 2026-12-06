@@ -60,6 +60,22 @@ fi
 if [[ -s /etc/nadia-api/token ]]; then
   mkdir -p "$work/etc/nadia-api"; cp -f /etc/nadia-api/token /etc/nadia-api/allow "$work/etc/nadia-api/" 2>/dev/null
 fi
+# SlowDNS key pair: every SlowDNS client is set up with its public key.
+if [[ -s /etc/slowdns/server.key && -s /etc/slowdns/server.pub ]]; then
+  mkdir -p "$work/etc/slowdns"; cp -f /etc/slowdns/server.key /etc/slowdns/server.pub "$work/etc/slowdns/"
+fi
+# OpenVPN's CA, server key and tls-auth key: every .ovpn given out embeds
+# ca.crt and ta.key, so a new server needs the same ones.
+if [[ -s /etc/openvpn/server/ca.crt && -s /etc/openvpn/server/ta.key ]]; then
+  mkdir -p "$work/etc/openvpn"
+  cp -f /etc/openvpn/server/{ca.crt,server.crt,server.key,ta.key,dh.pem} "$work/etc/openvpn/" 2>/dev/null
+fi
+# ZiVPN's manual passwords (the SSH accounts' come from the database).
+[[ -s "${AS_ETC}/zivpn-extra" ]] && cp -f "${AS_ETC}/zivpn-extra" "$work/etc/"
+# Anti-abuse settings and whitelist, Onering bug host, torrent block flag.
+for f in ip-ban.conf ip-ban.allow ip-ban.names xray-onering-bug xray-block-torrent; do
+  [[ -f "${AS_ETC}/${f}" ]] && cp -f "${AS_ETC}/${f}" "$work/etc/"
+done
 # /etc/passwd, shadow and group are deliberately left out: they carried
 # root's password hash to Telegram every hour, and restoring them broke
 # system users. restore rebuilds customer accounts from the database.

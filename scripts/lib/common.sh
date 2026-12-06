@@ -144,6 +144,30 @@ valid_domain()   { [[ "$1" =~ ^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]; }
 
 gen_pass() { tr -dc 'A-Za-z0-9' </dev/urandom | head -c "${1:-10}"; }
 
+# Known sha256 of the third-party binaries downloaded at install time; they
+# run as root. ZiVPN: zahidbd2/udp-zivpn tag udp-zivpn_1.4.9. dnstt:
+# net2share/dnstt tag "latest" (published 2026-01-24; GitHub's own digests).
+# A file that no longer matches is refused: a changed upload needs a new
+# release of this project, not a silent swap. (Same table in install.sh.)
+asset_sha256() {
+  case "$1" in
+    udp-zivpn-linux-amd64)    echo "df6658c195882ff2f6cefb44050e8cb2c238ceb2b6e3fbefb931698f4f0519cb" ;;
+    udp-zivpn-linux-arm64)    echo "1bc3f0a46db2b4a4771dd08e68e2134c55d7c48874334ed7bba512d983bfa83a" ;;
+    udp-zivpn-linux-arm)      echo "45671cdf1ee995a33273128f8c953747c003da7cdc228b9b34e68e080eb6a123" ;;
+    dnstt-server-linux-amd64) echo "265bad0988988fd6bf07c19c10d61d40c1f2e461080d6c81dbb5f2b1b3f8ae30" ;;
+    dnstt-server-linux-arm64) echo "ac583639210db3a508988cb9b9858532899784e03fc225b5575a0ffe2bce5190" ;;
+    dnstt-client-linux-amd64) echo "ac260d65cb5805190ce9cce248075567e96f7da9b320666f5b9fdf58b802e2e1" ;;
+    dnstt-client-linux-arm64) echo "c439c05bea5b591bf888ad91dd1d0baa1570fa7991ff647cdfb42209bf87eb30" ;;
+    *) return 1 ;;
+  esac
+}
+# True when FILE has the known checksum of release asset NAME.
+asset_ok() {
+  local want
+  want=$(asset_sha256 "$2") || return 1
+  [[ "$(sha256sum <"$1" 2>/dev/null | cut -c1-64)" == "$want" ]]
+}
+
 ensure_nologin_shell() {
   local sh=""
   if [[ -x /usr/sbin/nologin ]]; then sh=/usr/sbin/nologin

@@ -126,10 +126,17 @@ manage() {
     ui_rule
     ui_opt 0 "Back"
     ui_foot
-    read -rp " Select action : " a
+    # No input (stdin closed): leave instead of looping every second.
+    read -rp " Select action : " a || return 0
     case "$a" in
       1) if systemctl start "$unit" 2>/dev/null; then ok "Started ${label}."; else err "Failed to start."; fi; sleep 1 ;;
-      3) if systemctl restart "$unit" 2>/dev/null; then ok "Restarted ${label}."; else err "Failed to restart."; fi; sleep 1 ;;
+      3) # HAProxy reloads without dropping anyone; a restart of a critical
+         # service ends every customer's session on it.
+         if [[ "$unit" == haproxy ]]; then
+           if systemctl reload haproxy 2>/dev/null; then ok "Reloaded ${label} (nobody disconnected)."; else err "Failed to reload."; fi; sleep 1
+         elif confirm_critical "$unit" "restart"; then
+           if systemctl restart "$unit" 2>/dev/null; then ok "Restarted ${label}."; else err "Failed to restart."; fi; sleep 1
+         fi ;;
       4) if systemctl enable --now "$unit" 2>/dev/null; then ok "Enabled + started ${label}."; else err "Failed to enable."; fi; sleep 1 ;;
       2) if confirm_critical "$unit" "stop"; then
            if systemctl stop "$unit" 2>/dev/null; then ok "Stopped ${label}."; else err "Failed to stop."; fi; sleep 1
@@ -149,7 +156,7 @@ manage() {
 while true; do
   show_status
   echo -e " ${WHITE}Enter a service NO to manage  |  r refresh  |  0 back${NC}"
-  read -rp " Select : " sel
+  read -rp " Select : " sel || { clear; exit 0; }
   case "$sel" in
     r|R) continue ;;
     0|x|X) clear; exec menu-system ;;

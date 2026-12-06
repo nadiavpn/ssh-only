@@ -91,6 +91,9 @@ Environment=XRAY_LOCATION_ASSET=${XR_ASSETS}
 # MPTCP off: Linux's IPv4 MPTCP had a remote-root bug, and Go builds of
 # Xray before v26.10.31 listened with it. Kept for a pinned older release.
 Environment=GODEBUG=multipathtcp=0
+# The access log in UTC whatever the server's zone (xr_log_window): Go reads
+# the zone once at start, so a later change of it skewed Limit IP's window.
+Environment=TZ=UTC
 ExecStart=${XR_BIN} run -config ${XR_CONF}
 Restart=on-failure
 RestartSec=3

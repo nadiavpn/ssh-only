@@ -24,7 +24,7 @@ run() {
                      AND status IN ('active','suspended') AND expired_at < ${now};") || return 1
   while IFS= read -r u; do
     wg_valid_username "$u" || continue
-    [[ "$(db_query "UPDATE accounts SET status='expired', note='', updated_at=strftime('%s','now')
+    [[ "$(db_query "UPDATE accounts SET status='expired', note=CASE WHEN note='locked' THEN 'locked' ELSE '' END, updated_at=strftime('%s','now')
                     WHERE protocol='${WG_PROTO}' AND username='${u}'
                       AND status IN ('active','suspended') AND expired_at < ${now};
                     SELECT changes();")" == "1" ]] || continue
@@ -45,13 +45,14 @@ run() {
                    WHERE protocol='${WG_PROTO}' AND status='active'
                      AND quota_bytes > 0 AND used_bytes >= quota_bytes;" $'\x1f') || return 1
   while IFS=$'\x1f' read -r u q used; do
+    [[ "$q" =~ ^[0-9]{1,18}$ ]] || continue
     wg_valid_username "$u" || continue
     [[ "$(db_query "UPDATE accounts SET status='suspended', note='quota', updated_at=strftime('%s','now')
                     WHERE protocol='${WG_PROTO}' AND username='${u}' AND status='active'
                       AND quota_bytes > 0 AND used_bytes >= quota_bytes;
                     SELECT changes();")" == "1" ]] || continue
     db_audit "quota_lock" "$WG_PROTO" "$u" "used=${used} quota=${q}"
-    locked+=("${u}|$(( q / WG_GB ))")
+    locked+=("${u}|$(( 10#$q / WG_GB ))")
   done <<<"$rows"
 
   # 4. Every run, not only after a change: a sync that failed before is

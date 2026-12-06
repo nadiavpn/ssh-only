@@ -95,6 +95,20 @@ post_update() {
   [[ -x /usr/local/sbin/ovpn-net ]] && /usr/local/sbin/ovpn-net install >/dev/null 2>&1
   # Conntrack sized for a VPN server (raises only; nobody is disconnected).
   [[ -x /usr/local/sbin/sys-tune ]] && /usr/local/sbin/sys-tune >/dev/null 2>&1
+  # Anti-abuse (auto IP ban, flood guard, SMTP block): units and table; the
+  # settings and bans already there are kept.
+  [[ -x /usr/local/sbin/ip-ban ]] && /usr/local/sbin/ip-ban install >/dev/null 2>&1
+  # A certificate issued --standalone renews without stopping HAProxy once
+  # the webroot is proven to work (a no-op otherwise).
+  [[ -x /usr/local/sbin/cert-deploy ]] && /usr/local/sbin/cert-deploy --to-webroot >/dev/null 2>&1
+  # Dropbear: no root password logins (customers never log in as root, and
+  # nothing rate-limits guesses there). Takes effect at its next restart;
+  # nobody is disconnected now.
+  local db_unit=/etc/systemd/system/dropbear.service
+  if [[ -f "$db_unit" ]] && grep -q '^ExecStart=/usr/sbin/dropbear ' "$db_unit" \
+     && ! grep -qE '^ExecStart=/usr/sbin/dropbear .*-g( |$)' "$db_unit"; then
+    sed -i 's|^ExecStart=/usr/sbin/dropbear |ExecStart=/usr/sbin/dropbear -g |' "$db_unit" && systemctl daemon-reload
+  fi
   # Log size caps (hourly), journal caps, quiet per-minute jobs.
   [[ -x /usr/local/sbin/fixlog ]] && /usr/local/sbin/fixlog --install >/dev/null 2>&1
   # WireGuard, when installed: its unit and firewall table again; the

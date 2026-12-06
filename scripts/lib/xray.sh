@@ -75,6 +75,7 @@ XR_ASSETS="/usr/local/share/xray"
 XR_CONF_DIR="/usr/local/etc/xray"
 XR_CONF="${XR_CONF_DIR}/config.json"
 XR_FAILED="${XR_CONF_DIR}/.config.failed.json"   # the last config Xray would not run with
+XR_PENDING="${XR_CONF_DIR}/.apply-pending"        # config written, not yet in the running Xray
 XR_STATE="${AS_ETC}/xray"
 XR_REALITY="${XR_STATE}/reality.conf"
 XR_LOG_DIR="/var/log/xray"
@@ -124,6 +125,22 @@ XR_TLS_KEY="${XR_CONF_DIR}/tls.key"
 
 # SlowDNS clients reach the server through a local dnstt-client listener.
 XR_SLOWDNS_LOCAL="127.0.0.1:2222"
+
+# "Onering" links (VMess, VLESS, Trojan over WS TLS) for the Onering builds
+# of Xray / v2rayNG: the app connects to the bug host and reads the SNI
+# "onering:<domain>:<bug host>" itself. The server side is the ordinary WS
+# TLS inbound, reached through Cloudflare (the domain proxied, WebSockets
+# on). The bug host is one per server, set in the Xray settings menu.
+XR_ONERING_FILE="${AS_ETC}/xray-onering-bug"
+# Present: BitTorrent through Xray is refused (menu Anti-Abuse). Torrents are
+# the usual source of copyright complaints that get a VPN server suspended.
+# Needs sniffing on the inbounds (routeOnly: the destination is not changed).
+XR_BT_FILE="${AS_ETC}/xray-block-torrent"
+XR_ONERING_DEFAULT="support.zoom.us"
+xr_onering_bug() {
+  local b=""; [[ -f "$XR_ONERING_FILE" ]] && b=$(tr -d '[:space:]' <"$XR_ONERING_FILE")
+  xr_valid_host "$b" && echo "${b,,}" || echo "$XR_ONERING_DEFAULT"
+}
 
 xr_proto_ok() { case "$1" in vmess|vless|trojan|shadowsocks) return 0 ;; esac; return 1; }
 
@@ -184,6 +201,26 @@ xr_path_word() {
     vmess) echo "vmess" ;; vless) echo "vless" ;; trojan) echo "trojan" ;;
     shadowsocks) echo "ss-ws" ;;
   esac
+}
+
+# "FROM|TO" for the last SECS seconds, as Xray stamps its access log: in its
+# own process's time zone (Go reads TZ, else /etc/localtime, once at start;
+# xray-setup's unit sets TZ=UTC). The server's zone could have changed since
+# Xray started, and the window was then hours off. TO (a minute ahead) keeps
+# lines from a zone further east out.
+xr_log_window() {
+  local secs="$1" pid tz="" now
+  [[ "$secs" =~ ^[0-9]{1,6}$ ]] || return 1
+  pid=$(systemctl show -p MainPID --value xray 2>/dev/null)
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && tz=$(tr '\0' '\n' <"/proc/${pid}/environ" 2>/dev/null | sed -n 's/^TZ=//p' | tail -1)
+  now=$(date +%s)
+  if [[ -n "$tz" ]]; then
+    printf '%s|%s\n' "$(TZ="$tz" date -d "@$(( now - 10#$secs ))" '+%Y/%m/%d %H:%M:%S')" \
+                     "$(TZ="$tz" date -d "@$(( now + 60 ))" '+%Y/%m/%d %H:%M:%S')"
+  else
+    printf '%s|%s\n' "$(date -d "@$(( now - 10#$secs ))" '+%Y/%m/%d %H:%M:%S')" \
+                     "$(date -d "@$(( now + 60 ))" '+%Y/%m/%d %H:%M:%S')"
+  fi
 }
 
 xr_installed() { [[ -x "$XR_BIN" && -f "$XR_UNIT" && -s "$XR_REALITY" ]]; }
@@ -304,6 +341,7 @@ xr_render() {
     --argjson p_vmkcp "$XR_PORT_KCP_VMESS" --argjson p_vlkcp "$XR_PORT_KCP_VLESS" --argjson p_trkcp "$XR_PORT_KCP_TROJAN" \
     --arg crt "$XR_TLS_CRT" --arg key "$XR_TLS_KEY" \
     --argjson kcp_on "$(xr_kcp_ok && echo true || echo false)" \
+    --argjson bt "$([[ -f "$XR_BT_FILE" ]] && echo true || echo false)" \
     --arg target "127.0.0.1:${XR_PORT_TLS_LOCAL}" '
     # One client per email (ignoring case) and per secret: Xray refuses the
     # whole config over one duplicate, which would stall every later change.
@@ -406,7 +444,12 @@ xr_render() {
       # addresses are refused, names that resolve to them included.
       routing: {domainStrategy: "IPIfNonMatch",
                 rules: [{type: "field", ip: ["geoip:private"], outboundTag: "block"}]}
-    }'
+    }
+    | if $bt then
+        .inbounds |= map(if .tag == "api" then . else
+                           . + {sniffing: {enabled: true, destOverride: ["http", "tls"], routeOnly: true}} end)
+        | .routing.rules += [{type: "field", protocol: ["bittorrent"], outboundTag: "block"}]
+      else . end'
 }
 
 # Rebuild the config from the active accounts. When only the user lists
@@ -438,7 +481,18 @@ _xr_sync() {
   if ! xr_render "$rows" >"$tmp" || [[ ! -s "$tmp" ]]; then
     rm -f "$tmp"; echo "xr_sync: could not build the config" >&2; return 1
   fi
-  if [[ -f "$XR_CONF" ]] && cmp -s "$tmp" "$XR_CONF"; then rm -f "$tmp"; return 0; fi
+  if [[ -f "$XR_CONF" ]] && cmp -s "$tmp" "$XR_CONF"; then
+    rm -f "$tmp"
+    # The file is current, but a sync stopped between writing it and telling
+    # Xray (Ctrl-C, a killed API call): the running Xray may still have the
+    # old users. Without this, every later sync saw "no change" and a deleted
+    # customer kept access until Xray restarted for another reason.
+    if [[ -f "$XR_PENDING" ]]; then
+      systemctl try-restart "$XR_SERVICE" >/dev/null 2>&1
+      rm -f "$XR_PENDING"
+    fi
+    return 0
+  fi
   # The very config Xray could not run with last time (see below): not again.
   if [[ -f "$XR_FAILED" ]] && cmp -s "$tmp" "$XR_FAILED"; then rm -f "$tmp"; return 1; fi
   if ! XRAY_LOCATION_ASSET="$XR_ASSETS" "$XR_BIN" run -test -config "$tmp" >/dev/null 2>&1; then
@@ -450,6 +504,7 @@ _xr_sync() {
     cp -f "$XR_CONF" "$old"
   fi
   chown root:xray "$tmp" 2>/dev/null; chmod 640 "$tmp"
+  : >"$XR_PENDING"
   mv -f "$tmp" "$XR_CONF"
   # A stopped Xray reads the new file when it starts.
   if systemctl is-active --quiet "$XR_SERVICE"; then
@@ -464,13 +519,13 @@ _xr_sync() {
         cp -f "$XR_CONF" "$XR_FAILED"
         cp -f "$old" "$XR_CONF"; chown root:xray "$XR_CONF" 2>/dev/null; chmod 640 "$XR_CONF"
         systemctl restart "$XR_SERVICE" >/dev/null 2>&1
-        rm -f "$old"
+        rm -f "$old" "$XR_PENDING"
         echo "xr_sync: Xray did not start with the new config; the previous one is back (failed one: ${XR_FAILED}; journalctl -u ${XR_SERVICE})" >&2
         return 1
       fi
     fi
   fi
-  rm -f "$XR_FAILED"
+  rm -f "$XR_FAILED" "$XR_PENDING"
   [[ -n "$old" ]] && rm -f "$old"
   return 0
 }
@@ -775,11 +830,16 @@ xr_links() {
   tlsq="${tlsq%&}"
   tlsj=$(xr_tls_check "$d" | jq -Rnc '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)$") | {(.k): .v}] | add // {}')
   pub=$(xr_reality_get PUBLIC_KEY); sid=$(xr_reality_get SHORT_ID); rsni=$(xr_reality_sni_first)
+  local ob; ob=$(xr_onering_bug)
   case "$proto" in
     vmess)
       hj() { jq -c --argjson a "$1" '. + $a' <<<"$tlsj"; }
       echo "WS TLS (443)|$(xr_vmess_link "${user}-tls" "$secret" 443 ws "$path" tls "$d" "$tlsj" "$d")"
       echo "WS (80)|$(xr_vmess_link "${user}-ws" "$secret" 80 ws "$path" "" "" '{}' "$d")"
+      # TLS ends at Cloudflare (or the bug host): no vcn/pcs pin of this
+      # server's certificate, which could never match there.
+      echo "Onering (443)|$(xr_vmess_link "${user}-onering" "$secret" 443 ws "$path" tls "onering:${d}:${ob}" \
+            "$(jq -cn --arg add "$ob" '{add: $add, allowInsecure: "1"}')" "$d")"
       echo "HTTPUpgrade TLS (443)|$(xr_vmess_link "${user}-hu-tls" "$secret" 443 httpupgrade "$hp" tls "$d" "$tlsj" "$d")"
       echo "HTTPUpgrade (80)|$(xr_vmess_link "${user}-hu" "$secret" 80 httpupgrade "$hp" "" "" '{}' "$d")"
       echo "gRPC TLS (443)|$(xr_vmess_link "${user}-grpc" "$secret" 443 grpc "$gs" tls "$d" "$(hj '{"type":"gun","alpn":"h2"}')")"
@@ -800,6 +860,7 @@ xr_links() {
       local tls="security=tls&sni=${d}&${tlsq}"
       echo "WS TLS (443)|${base}:443?${enc}${tls}&type=ws&host=${d}&path=${ep}#${user}-tls"
       echo "WS (80, old apps)|${base}:80?${enc}security=none&type=ws&host=${d}&path=${ep}#${user}-ws"
+      echo "Onering (443)|${proto}://${secret}@${ob}:443?${enc}security=tls&sni=$(xr_urlenc "onering:${d}:${ob}")&allowInsecure=1&type=ws&host=${d}&path=${ep}#${user}-onering"
       echo "HTTPUpgrade TLS (443)|${base}:443?${enc}${tls}&type=httpupgrade&host=${d}&path=${ehp}#${user}-hu-tls"
       echo "HTTPUpgrade (80, old apps)|${base}:80?${enc}security=none&type=httpupgrade&host=${d}&path=${ehp}#${user}-hu"
       echo "gRPC TLS (443)|${base}:443?${enc}${tls}&alpn=h2&type=grpc&serviceName=${gs}&mode=gun#${user}-grpc"
@@ -849,6 +910,7 @@ xr_print_cli() {
   ui_kv "Path"      "$(xr_ws_path "$proto")"
   ui_kv "Custom"    "any path containing \"${word}\""
   ui_kv "Host/SNI"  "any (bug host)"
+  [[ "$proto" != "shadowsocks" ]] && ui_kv "Onering" "bug $(xr_onering_bug) (Onering app; domain on Cloudflare)"
   if [[ "$proto" != "shadowsocks" ]]; then
     ui_kv "HTTPUpgrade" "same ports, path exactly $(xr_hu_path "$proto")"
     ui_kv "gRPC"      "$(xr_grpc_service "$proto") (443 TLS, 80)"

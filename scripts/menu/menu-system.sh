@@ -36,6 +36,7 @@ menu_system() {
     ui_opt 6  "Service Status"
     ui_opt 7  "Diagnosa Koneksi"
     ui_opt 16 "Security Hardening (fail2ban / root / squid)"
+    ui_opt 18 "Anti-Abuse / Auto Ban IP"
     ui_opt 14 "Reinstall Script"
     ui_opt 17 "Uninstall Script"
     ui_rule
@@ -63,6 +64,7 @@ menu_system() {
         15) clear ; menu-wildhttp ;;
         16) clear ; menu-hardening ;;
         17) clear ; uninstall ;;
+        18) clear ; menu-ipban ;;
         0|x|X) clear ; menu ;;
         *) err "Invalid option."; sleep 1; menu_system ;;
     esac

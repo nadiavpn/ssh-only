@@ -180,16 +180,14 @@ hs_squid_restrict() {
     warn "Dibatalkan (keduanya harus diisi)."; sleep 1; return
   fi
 
-  # htpasswd needs apache2-utils; fall back to openssl if it is missing.
+  # htpasswd needs apache2-utils; fall back to openssl if it is missing. The
+  # password goes in on stdin (-i, -stdin): a command line is readable by
+  # any local user in /proc.
+  command -v htpasswd >/dev/null 2>&1 || apt-get install -y apache2-utils >/dev/null 2>&1
   if command -v htpasswd >/dev/null 2>&1; then
-    htpasswd -bc /etc/squid/passwd "$u" "$p" >/dev/null 2>&1
+    printf '%s\n' "$p" | htpasswd -ic /etc/squid/passwd "$u" >/dev/null 2>&1
   else
-    apt-get install -y apache2-utils >/dev/null 2>&1
-    if command -v htpasswd >/dev/null 2>&1; then
-      htpasswd -bc /etc/squid/passwd "$u" "$p" >/dev/null 2>&1
-    else
-      printf '%s:%s\n' "$u" "$(openssl passwd -crypt "$p" 2>/dev/null || openssl passwd -1 "$p")" >/etc/squid/passwd
-    fi
+    printf '%s:%s\n' "$u" "$(printf '%s\n' "$p" | openssl passwd -apr1 -stdin)" >/etc/squid/passwd
   fi
   chmod 640 /etc/squid/passwd 2>/dev/null
   chown root:proxy /etc/squid/passwd 2>/dev/null || chown root:root /etc/squid/passwd 2>/dev/null

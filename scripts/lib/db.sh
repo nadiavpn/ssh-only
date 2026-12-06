@@ -15,18 +15,22 @@ AS_SQLITE_TIMEOUT=8000
 # version allows fewer; db_migrate_protocols rebuilds its table once.
 AS_PROTOCOLS_SQL="'ssh','vmess','vless','trojan','shadowsocks','noobzvpn','wireguard'"
 
+# The SQL goes to sqlite3 on stdin, not as an argument: it can hold a
+# customer's password, and any local user can read a command line in /proc.
+# -bail stops at the first failed statement, as an argument did (on stdin
+# sqlite3 would carry on, and a COMMIT after a failed UPDATE would run).
 db_exec() {
   local sql="$1"
   if [[ -n "$sql" ]]; then
-    sqlite3 -cmd ".timeout ${AS_SQLITE_TIMEOUT}" "$AS_DB" "$sql"
+    printf '%s\n' "$sql" | sqlite3 -bail -cmd ".timeout ${AS_SQLITE_TIMEOUT}" "$AS_DB"
   else
-    sqlite3 -cmd ".timeout ${AS_SQLITE_TIMEOUT}" "$AS_DB"
+    sqlite3 -bail -cmd ".timeout ${AS_SQLITE_TIMEOUT}" "$AS_DB"
   fi
 }
 
 db_query() {
   local sql="$1" sep="${2:-|}"
-  sqlite3 -cmd ".timeout ${AS_SQLITE_TIMEOUT}" -separator "$sep" "$AS_DB" "$sql"
+  printf '%s\n' "$sql" | sqlite3 -bail -cmd ".timeout ${AS_SQLITE_TIMEOUT}" -separator "$sep" "$AS_DB"
 }
 
 sql_escape() { printf "%s" "$1" | sed "s/'/''/g"; }

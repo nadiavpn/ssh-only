@@ -85,10 +85,35 @@ if ! wget -O "$tarball" "$DROPBEAR_URL/dropbear-$DROPBEAR_VERSION.tar.bz2" &&
     back_to_menu
 fi
 
+# The release tarballs (the same from both mirrors and as Debian's
+# dropbear_<version>.orig.tar.bz2).
+case "$DROPBEAR_VERSION" in
+  2018.76) want_sha="f2fb9167eca8cf93456a5fc1d4faf709902a3ab70dd44e352f3acbc3ffdaea65" ;;
+  2019.78) want_sha="525965971272270995364a0eb01f35180d793182e63dd0b0c3eb0292291644a4" ;;
+  2020.81) want_sha="48235d10b37775dbda59341ac0c4b239b82ad6318c31568b985730c788aac53b" ;;
+  2022.82) want_sha="3a038d2bbc02bf28bbdd20c012091f741a3ec5cbe460691811d714876aad75d1" ;;
+  2024.86) want_sha="e78936dffc395f2e0db099321d6be659190966b99712b55c530dd0a1822e0a5e" ;;
+  *)       want_sha="" ;;
+esac
+if [[ -z "$want_sha" ]] || ! echo "${want_sha}  $tarball" | sha256sum -c --quiet >/dev/null 2>&1; then
+    echo -e "${BIRed}The download does not match its known checksum. The running Dropbear was not changed.${BIWhite}"
+    back_to_menu
+fi
+
 if ! tar -xjf "$tarball" -C "$build" || ! cd "$build/dropbear-$DROPBEAR_VERSION"; then
     echo -e "${BIRed}Could not unpack the download. The running Dropbear was not changed.${BIWhite}"
     back_to_menu
 fi
+
+# Every customer behind HAProxy, ssh-ws or SlowDNS reaches Dropbear from
+# 127.0.0.1, so its cap on connections still logging in per address (5) was
+# one cap for all of them: 5 slow or idle handshakes refused every other
+# login. Raised at compile time (localoptions.h).
+cat >localoptions.h <<'EOF'
+/* Nadia VPN SSH Only: customers behind HAProxy and ssh-ws share 127.0.0.1. */
+#define MAX_UNAUTH_PER_IP 64
+#define MAX_UNAUTH_CLIENTS 128
+EOF
 
 clear
 if ./configure --prefix=/usr && make; then

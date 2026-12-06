@@ -47,8 +47,9 @@ API_PORT=8081
 # Loopback ports that take the client's address from the connection itself
 # (PROXY protocol, X-Forwarded-For): HAProxy's internal frontends and Xray's
 # inbounds (lib/xray.sh). Only HAProxy and Xray may connect to them. A
-# customer's SSH port forward runs as the customer and could otherwise
-# claim any address there (the API's allowed IPs, Xray's Limit IP).
+# customer's port forward could otherwise claim any address there (the API's
+# allowed IPs, Xray's Limit IP). Root is not let through either: Dropbear's
+# tunnel-only sessions and ZiVPN connect as root.
 PROXY_PORTS="10001-10007, 10011-10013, 10031-10033, 10041-10043, 10080, 10082, 10443, 10444"
 NFT_DROPIN="/etc/systemd/system/nftables.service.d/ssh-only-net-guard.conf"
 
@@ -81,10 +82,10 @@ slowdns_redirect() {
 }
 
 # The numeric ids of the users allowed on PROXY_PORTS, comma-separated:
-# root (an older HAProxy config without "user haproxy" runs it as root, and
-# root can do anything anyway), HAProxy's and Xray's users.
+# HAProxy's (haproxy-cfg always writes "user haproxy") and Xray's. Not root
+# (see PROXY_PORTS). Empty when neither exists: then nothing listens there.
 proxy_uids() {
-  local u ids=(0)
+  local u ids=()
   for u in haproxy xray; do
     id -u "$u" >/dev/null 2>&1 && ids+=("$(id -u "$u")")
   done

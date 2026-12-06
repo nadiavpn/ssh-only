@@ -7,6 +7,8 @@
 
 [[ -f /usr/local/sbin/lib/db.sh ]] && . /usr/local/sbin/lib/db.sh && db_init 2>/dev/null
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
+# acc_locked (Account Cleaner).
+[[ -f /usr/local/sbin/lib/account.sh ]] && . /usr/local/sbin/lib/account.sh
 
 # Bound the depth: see menu_depth_guard in lib/common.sh.
 menu_depth_guard || { clear; echo " Menu running without a terminal. Exiting."; exit 0; }
@@ -45,24 +47,23 @@ delall() {
     read -rp $'\e[1;31mPurge ALL these records permanently? (yes/NO): \e[0m' confirm
     case "$confirm" in
         yes|YES|Yes)
-            db_exec "DELETE FROM accounts WHERE status IN ('deleted','expired');"
-            db_audit "purge_recovery" "" "" "count=${total}"
-            ok "Purged ${total} recovery records."
+            # Under the account lock: a renewal or recovery running now
+            # must not lose its row half-way (its Unix user would then
+            # never expire).
+            purge() {
+                db_exec "DELETE FROM accounts WHERE status IN ('deleted','expired');" || return 1
+                db_exec "DELETE FROM wg_peers WHERE username NOT IN
+                           (SELECT username FROM accounts WHERE protocol='wireguard');"
+                db_audit "purge_recovery" "" "" "count=${total}"
+            }
+            if acc_locked purge; then ok "Purged ${total} recovery records."
+            else err "Purge failed (another account change is running?); try again."; fi
             ;;
         *) warn "Cancelled. Nothing was purged." ;;
     esac
     line
     read -n 1 -s -r -p "Press any key to return to menu..."
     menu
-}
-
-run_cc() {
-    sync
-    echo 1 > /proc/sys/vm/drop_caches
-    sync
-    echo 2 > /proc/sys/vm/drop_caches
-    sync
-    echo 3 > /proc/sys/vm/drop_caches
 }
 
 vnstat_bytes() {
@@ -233,7 +234,7 @@ draw_landscape() {
   row $m1 "$(opt 3 "Account Cleaner")"        $m2 "$(opt 14 "Trojan")"              $m3 "$(opt 7 "Dropbear Manager")"
   row $m1 "$(opt 4 "User Checker")"           $m2 "$(opt 15 "Shadowsocks")"         $m3 "$(opt 8 "Domain & Cert")"
   row $m1 "$(opt 18 "NoobzVPN")"             $m2 "$(opt 16 "Xray Settings")"       $m3 "$(opt 17 "Website API")"
-  row $m1 "$(opt 19 "WireGuard")"            $m2 ""                                $m3 ""
+  row $m1 "$(opt 19 "WireGuard")"            $m2 ""                                $m3 "$(opt 20 "Anti-Abuse")"
   bar "├" "┤" "${m1}:┴" "$(( m1 + 1 + m2 )):┴"
   row $BOX_IN "$(opt 9 "SlowDNS")  $(opt 11 "ZiVPN")  $(opt 00 "Banner")  $(opt 10 "Update")  $(opt x "Exit")"
   bar "╰" "╯"
@@ -294,6 +295,7 @@ draw_portrait() {
   ui_opt 7 "Dropbear Manager"
   ui_opt 8 "Domain & Certificate"
   ui_opt 17 "Website API (token / allowed IPs)"
+  ui_opt 20 "Anti-Abuse (Auto Ban IP)"
   ui_rule
   ui_label "SERVICES & UPDATES"
   ui_opt 9 "SlowDNS (SSH over DNS)"
@@ -324,16 +326,16 @@ if ! read -rp " Select Option : " mm; then
     exit 0
 fi
 case $mm in
-1) clear ; run_cc ; menu-ssh ;;
-2) clear ; run_cc ; add-bulk ;;
-3) clear ; run_cc ; delall ;;
-4) clear ; run_cc ; cek-user ;;
-5) clear ; run_cc ; menu-system ;;
-6) clear ; run_cc ; menu-backup ;;
-7) clear ; run_cc ; menu-dropbear ;;
-8) clear ; run_cc ; menu-host ;;
-9) clear ; run_cc ; menu-slowdns ;;
-11) clear ; run_cc ; menu-udpcustom ;;
+1) clear ; menu-ssh ;;
+2) clear ; add-bulk ;;
+3) clear ; delall ;;
+4) clear ; cek-user ;;
+5) clear ; menu-system ;;
+6) clear ; menu-backup ;;
+7) clear ; menu-dropbear ;;
+8) clear ; menu-host ;;
+9) clear ; menu-slowdns ;;
+11) clear ; menu-udpcustom ;;
 12) clear ; menu-xray vmess ;;
 13) clear ; menu-xray vless ;;
 14) clear ; menu-xray trojan ;;
@@ -342,8 +344,9 @@ case $mm in
 17) clear ; menu-api ;;
 18) clear ; menu-noobz ;;
 19) clear ; menu-wg ;;
+20) clear ; menu-ipban ;;
 x|X) clear ; exit 0 ;;
-00) clear ; run_cc ; menu-banner ;;
-10) clear ; run_cc ; menu-update ;;
+00) clear ; menu-banner ;;
+10) clear ; menu-update ;;
 *) echo "Invalid option, please try again." ; sleep 1 ; menu ;;
 esac

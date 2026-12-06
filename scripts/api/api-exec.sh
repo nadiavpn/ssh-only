@@ -159,7 +159,8 @@ xr_json() {
     {"WS TLS": "tls", "WS": "none", "HTTPUpgrade TLS": "uptls", "HTTPUpgrade": "upntls",
      "gRPC TLS": "grpc", "gRPC": "grpcntls", "XHTTP TLS": "xhttptls", "XHTTP": "xhttpntls",
      "TCP TLS": "tcptls", "TCP": "tcpntls", "KCP TLS": "kcp", "KCP": "kcp",
-     "REALITY": "reality", "REALITY udp443": "reality_udp443", "SlowDNS": "slowdns"} as $key
+     "REALITY": "reality", "REALITY udp443": "reality_udp443", "SlowDNS": "slowdns",
+     "Onering": "onering"} as $key
     | [inputs | capture("^(?<k>[^|]+)\\|(?<v>.*)$")?
        | {($key[.k | sub(" \\(.*$"; "")] // .k): .v}] | add // {}')
   jq -c --arg proto "$proto" --arg path "$(xr_ws_path "$proto")" --arg word "$(xr_path_word "$proto")" \

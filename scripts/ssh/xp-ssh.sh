@@ -25,7 +25,11 @@ for user in "${due[@]}"; do
   # user is about to disappear). A renewal that ran first has moved
   # expired_at forward, and then the claim changes nothing.
   acc_lock || continue
-  claimed=$(db_query "UPDATE accounts SET status='expired', note='', updated_at=strftime('%s','now')
+  # An operator's lock (note 'locked') outlives the expiry: a renewal must
+  # not reopen an account that was locked on purpose (db_set_expired).
+  claimed=$(db_query "UPDATE accounts SET status='expired',
+                        note=CASE WHEN note='locked' THEN 'locked' ELSE '' END,
+                        updated_at=strftime('%s','now')
                       WHERE protocol='ssh' AND username='$(sql_escape "$user")'
                         AND status IN ('active','suspended') AND expired_at < ${now};
                       SELECT changes();")
@@ -33,12 +37,28 @@ for user in "${due[@]}"; do
   # Kick only this customer. Restarting Dropbear here dropped every WS/SSL
   # customer each time any single account expired.
   acc_ssh_kick "$user"
-  id "$user" &>/dev/null && userdel --force "$user" >/dev/null 2>&1
+  acc_is_customer_user "$user" && userdel --force "$user" >/dev/null 2>&1
   db_audit "expire" "ssh" "$user" ""
   acc_unlock
   expired=$((expired+1))
   tg_send "<b>[ SSH EXPIRED ]</b>%0AUsername: <code>${user}</code>"
 done
-# Expired passwords stop working in ZiVPN too (one restart for the batch).
-(( expired > 0 )) && zivpn_sync
+# An expired account whose Unix user is still here (userdel failed: a locked
+# /etc/passwd, a full disk) would keep working over Dropbear, which does not
+# read the shadow expiry. Try again each run.
+mapfile -t stale < <(grep -xF -f <(db_query "SELECT username FROM accounts WHERE protocol='ssh' AND status='expired';") \
+                       <(getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 && $7 ~ /(nologin|false)$/ {print $1}'))
+for user in "${stale[@]}"; do
+  valid_username "$user" || continue
+  acc_lock || continue
+  if [[ "$(db_get_field "ssh" "$user" "status")" == "expired" ]] && acc_is_customer_user "$user"; then
+    acc_ssh_kick "$user"
+    userdel --force "$user" >/dev/null 2>&1 && db_audit "expire" "ssh" "$user" "unix user removed on retry"
+  fi
+  acc_unlock
+done
+# Every run, not only after an expiry: a sync that failed before (the
+# account lock was busy) is retried, so an expired password never keeps
+# working in ZiVPN. Nothing is restarted when the list already matches.
+zivpn_sync
 exit 0

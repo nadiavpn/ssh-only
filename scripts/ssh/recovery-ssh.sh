@@ -48,9 +48,17 @@ recover() {
   local pass nologin created=0
   pass=$(db_query "SELECT secret FROM accounts WHERE protocol='ssh' AND username='$(sql_escape "$user")' ORDER BY updated_at DESC LIMIT 1;")
   [[ -n "$pass" ]] || { err "No stored password for '$user'."; return 1; }
+  # ZiVPN logs in by password alone: with another account (or a manual ZiVPN
+  # password) using it, both would keep working as one.
   if db_query "SELECT COUNT(*) FROM accounts WHERE protocol='ssh' AND secret='$(sql_escape "$pass")'
-               AND status!='deleted' AND username!='$(sql_escape "$user")';" | grep -qv '^0$'; then
-    warn "Another account uses the same password; on ZiVPN both log in as one."
+               AND status!='deleted' AND username!='$(sql_escape "$user")';" | grep -qv '^0$' \
+     || { [[ -f "$ZIVPN_EXTRA" ]] && grep -qxF -f <(printf '%s\n' "$pass") "$ZIVPN_EXTRA"; }; then
+    err "Another account now uses this account's password; not recovered."
+    err "Create a new account instead, or change the other account's password first."
+    return 1
+  fi
+  if id "$user" &>/dev/null && ! acc_is_customer_user "$user"; then
+    err "'$user' is a system user, not a customer account."; return 1
   fi
   if id "$user" &>/dev/null; then
     chage -E "$exp_system" "$user" 2>/dev/null || { err "chage failed for '$user'."; return 1; }

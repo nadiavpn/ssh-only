@@ -27,7 +27,7 @@ run() {
                      AND status IN ('active','suspended') AND expired_at < ${now};") || return 1
   while IFS= read -r u; do
     nz_valid_username "$u" || continue
-    [[ "$(db_query "UPDATE accounts SET status='expired', note='', updated_at=strftime('%s','now')
+    [[ "$(db_query "UPDATE accounts SET status='expired', note=CASE WHEN note='locked' THEN 'locked' ELSE '' END, updated_at=strftime('%s','now')
                     WHERE protocol='${NZ_PROTO}' AND username='${u}'
                       AND status IN ('active','suspended') AND expired_at < ${now};
                     SELECT changes();")" == "1" ]] || continue
@@ -51,15 +51,44 @@ run() {
   done <<<"$rows"
 
   # 3. Traffic used, from NoobzVPN's counters (when it answers).
+  if nz_running; then
+    # Usage resets NoobzVPN could not take before (it was down): again now.
+    local pu
+    while IFS= read -r pu; do
+      [[ -n "$pu" ]] || continue
+      if ! nz_valid_username "$pu" || nz_cli reset "$pu" >/dev/null 2>&1; then _nz_pending_del "$pu"; fi
+    done < <(cat "$NZ_RESET_PENDING" 2>/dev/null)
+  fi
   if nz_running && have=$(nz_cli print-all 2>/dev/null) && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$have"; then
+    # Added as the difference from the counter seen last time (kept in
+    # $state), not copied: a reset NoobzVPN missed no longer brought back the
+    # traffic of a period the customer had renewed past (and quota-locked
+    # them again), and a counter NoobzVPN lost (reinstall) no longer erased
+    # the panel's. A counter lower than last time was reset: all of it is
+    # new. The first run only takes the counters as they are.
     # Names are checked against [A-Za-z0-9_] before they reach the SQL.
-    sql=$(jq -r --arg q "'" '
+    local state="${AS_ETC}/noobz-counters" prev first=false out
+    [[ -f "$state" ]] || first=true
+    prev=$(jq -Rn '[inputs | split(" ") | select(length == 2 and (.[1] | test("^[0-9]+$")))
+                    | {(.[0]): (.[1] | tonumber)}] | add // {}' "$state" 2>/dev/null) || prev='{}'
+    [[ -n "$prev" ]] || prev='{}'
+    out=$(jq -r --arg q "'" --argjson prev "$prev" --argjson first "$first" '
       to_entries[] | select(.key | test("^[A-Za-z0-9_]{3,16}$"))
       | (((.value.statistic.bytes_usage.up // 0) + (.value.statistic.bytes_usage.down // 0)) | floor) as $t
-      | "UPDATE accounts SET used_bytes=\($t) WHERE protocol=\($q)noobzvpn\($q)
-           AND username=\($q)\(.key)\($q) AND status!=\($q)deleted\($q) AND used_bytes!=\($t);"
-    ' <<<"$have") || sql=""
-    [[ -n "$sql" ]] && db_exec "BEGIN; ${sql} COMMIT;"
+      | $prev[.key] as $p
+      | (if $p == null then (if $first then 0 else $t end) elif $t >= $p then $t - $p else $t end) as $d
+      | "S \(.key) \($t)",
+        (if $d > 0 then "Q UPDATE accounts SET used_bytes = used_bytes + \($d) WHERE protocol=\($q)noobzvpn\($q) AND username=\($q)\(.key)\($q) AND status!=\($q)deleted\($q);" else empty end)
+    ' <<<"$have") || out=""
+    sql=$(sed -n 's/^Q //p' <<<"$out")
+    # The new counters are kept only once their traffic is stored: a failed
+    # write is counted again next run, never lost.
+    if [[ -z "$sql" ]] || printf 'BEGIN;\n%s\nCOMMIT;\n' "$sql" \
+         | sqlite3 -bail -cmd ".timeout ${AS_SQLITE_TIMEOUT}" "$AS_DB" >/dev/null 2>&1; then
+      ( umask 077; sed -n 's/^S //p' <<<"$out" >"${state}.tmp" && mv -f "${state}.tmp" "$state" )
+    else
+      echo "xp-noobz: could not store the traffic used; counted again next run" >&2
+    fi
   fi
 
   # 4. Quota used up.
@@ -67,13 +96,14 @@ run() {
                    WHERE protocol='${NZ_PROTO}' AND status='active'
                      AND quota_bytes > 0 AND used_bytes >= quota_bytes;" $'\x1f') || return 1
   while IFS=$'\x1f' read -r u q used; do
+    [[ "$q" =~ ^[0-9]{1,18}$ ]] || continue
     nz_valid_username "$u" || continue
     [[ "$(db_query "UPDATE accounts SET status='suspended', note='quota', updated_at=strftime('%s','now')
                     WHERE protocol='${NZ_PROTO}' AND username='${u}' AND status='active'
                       AND quota_bytes > 0 AND used_bytes >= quota_bytes;
                     SELECT changes();")" == "1" ]] || continue
     db_audit "quota_lock" "$NZ_PROTO" "$u" "used=${used} quota=${q}"
-    locked+=("${u}|$(( q / NZ_GB ))")
+    locked+=("${u}|$(( 10#$q / NZ_GB ))")
   done <<<"$rows"
 
   # 5. Every run, not only after a change: a sync that failed before

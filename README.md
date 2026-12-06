@@ -37,11 +37,12 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   goes to nginx too, so certificates are issued and renewed without stopping
   anything.
 - **Xray (VMess, VLESS, Trojan, Shadowsocks)**: separate accounts per protocol, each with its own expiry and Limit IP (menu 12-15). WebSocket on every HAProxy port with any path that contains the protocol name (custom path), any Host/SNI (bug host) and an optional payload request first; REALITY on 443 for VLESS, Trojan and VMess; VLESS/Trojan/VMess over SlowDNS. See [Xray](#xray-vmess-vless-trojan-shadowsocks).
+- **Anti-Abuse / Auto Ban IP** (menu 20): bans addresses guessing SSH/Dropbear passwords automatically (5 failures in 10 minutes -> 15 minutes, again within 24 h -> 24 h), manual bans of 5 min / 15 min / 1 h / 6 h / 24 h / 7 days / permanent / custom, a whitelist, a per-address connection-flood guard, an outgoing SMTP (port 25) block, and an optional BitTorrent block for Xray. See [Anti-Abuse](#anti-abuse-auto-ban-ip).
 - **NoobzVPN**: accounts for the NoobzVPN app (menu 18) on TCP 2086 and SSL 2087, with expiry, device limit, quota, lock and trial, also in the website API. See [NoobzVPN](#noobzvpn).
 - **WireGuard**: kernel WireGuard on udp 51820 (menu 19): one key pair per account, client config and QR code, expiry, quota, lock, new keys and trial, also in the website API. See [WireGuard](#wireguard).
 - **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass. One SSH account covers every transport: OpenSSH, Dropbear, WS/TLS, SlowDNS (forwards to Dropbear), BadVPN UDPGW and ZiVPN (same password).
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
-- **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`), auto-expire daemon (`auto-expire`).
+- **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`: every 2 minutes each Dropbear/OpenSSH session is traced through HAProxy and the WS engine to the customer's real address; over the limit, the sessions from the extra addresses with the oldest connections are ended, so a phone that changed network keeps its new connection; `limit-ip-ssh --dry-run` shows what it sees), auto-expire daemon (`auto-expire`).
 - **Automatic Cache & Log Cleaner**: daily systemd timer (`clean.timer`) that purges apt cache, vacuums the journal, trims tmp and oversized logs, deletes old backups, and drops the page cache. Manual menu: System -> Cache / Log Cleaner.
 - **Self-Update**: pull the latest management scripts straight from GitHub without reinstalling. Menu: System -> Update Script (check / force update). Accounts, database and certificates are left untouched; see [Updating](#updating) for what else an update applies.
 - **SQLite Database**: Native SQLite storage (`/etc/ssh-only/ssh.db`) with WAL journal mode and full audit logging.
@@ -221,10 +222,11 @@ Main menu:
 | 13 | VLESS |
 | 14 | Trojan |
 | 15 | Shadowsocks |
-| 16 | Xray Settings (install / repair, REALITY SNI, status) |
+| 16 | Xray Settings (install / repair, REALITY SNI, status, Onering bug host) |
 | 17 | Website API (install, token, allowed IPs) |
 | 18 | NoobzVPN (accounts, install, ports) |
 | 19 | WireGuard (accounts, config / QR, install, port) |
+| 20 | Anti-Abuse (auto / manual IP ban, flood guard, SMTP and torrent block) |
 | 00 | Banner SSH (/etc/issue.net) |
 | 10 | Update Script (same as System -> 11) |
 
@@ -253,6 +255,7 @@ System menu (`5`):
 | 15 | Mesin WS (check / test / repair) |
 | 16 | Security Hardening (fail2ban / root login / squid) |
 | 17 | Uninstall Script |
+| 18 | Anti-Abuse / Auto Ban IP (same as main menu 20) |
 
 If a VPN client cannot connect, run `menu` -> `5` -> `7` first: that screen shows
 which service is down or which port is not listening.
@@ -355,6 +358,7 @@ sends, never by the port.
 | TCP (raw) | all HAProxy ports, plain or TLS | - | VLESS and Trojan only: VMess has no header that tells it from SSH, so VMess TCP is REALITY or SlowDNS |
 | mKCP | udp 7101 / 7102 / 7103 | - | VMess without TLS, VLESS and Trojan with the panel's certificate; header `none` |
 | REALITY | 443 | - | VLESS flow `xtls-rprx-vision`, or `xtls-rprx-vision-udp443` (lets QUIC/UDP 443 through) |
+| Onering | 443 (WS TLS) | the WS path | VMess, VLESS, Trojan for the Onering build of v2rayNG: address = bug host, SNI `onering:<domain>:<bug host>`; the domain must be on Cloudflare (proxied, WebSockets on). Bug host: Xray Settings -> 5 (default `support.zoom.us`) |
 
 How HAProxy routes them: TLS offers ALPN `h2` first (gRPC needs it, and
 browser-like apps offer both), but only a stream that starts with the
@@ -612,6 +616,50 @@ is aborted with a message instead of leaving a broken jail behind.
 
 The VPN accounts themselves always use the `nologin` shell, so
 `PermitRootLogin` has no effect on them.
+
+## Anti-Abuse (Auto Ban IP)
+
+`menu` -> `20` (or System -> `18`). Everything runs in one nftables table,
+`inet nadia_ban`, loaded by `nadia-ipban.service`; the command behind the
+menu is `ip-ban` (`ip-ban status`, `ip-ban list`, `ip-ban ban 1.2.3.4 15`,
+`ip-ban unban 1.2.3.4`). Bans are kernel set elements with a timeout, so
+nothing has to run to lift them; they are also saved in
+`/etc/ssh-only/ip-ban.list` and come back after a reboot.
+
+| Part | Default | What it does |
+|------|---------|--------------|
+| Auto-ban | on | Every minute (`nadia-ipban-scan.timer`) the SSH and Dropbear logs of the last 10 minutes are read: an address with 5 failed logins **on root or on a name that is no customer's** is banned for 15 minutes, for 24 hours if it was banned before within 24 hours. |
+| Manual ban | - | 5 min, 15 min, 1 h, 6 h, 24 h, 7 days, permanent or any number of minutes. A network (`1.2.3.0/24`) can be banned permanently. |
+| Whitelist | - | Addresses or networks that are never banned. |
+| Flood guard | on, 200/s | New TCP connections from one address beyond 200 a second (bursts of 600 pass) are dropped, not banned. |
+| SMTP block | on | Outgoing connections to port 25 are refused: spam sent through a VPN is the usual reason a provider suspends the server. |
+| Torrent block | off | Xray refuses BitTorrent (sniffing on its inbounds). Turning it on or off restarts Xray once. |
+
+Customers are protected on purpose: a customer who mistypes the password,
+or whose app keeps retrying an expired or deleted account (every customer
+name ever seen is kept in `/etc/ssh-only/ip-ban.names`), is never counted,
+because the customers of one mobile operator often share one public address
+(CGNAT) and a ban would cut all of them. Customers behind HAProxy or the WS
+engine reach Dropbear from 127.0.0.1 and are not counted either. Never
+banned: loopback and private addresses, this server's own addresses, the
+whitelist, the website API's allowed single addresses, every address root
+logged in from in the last 30 days or is logged in from now, and
+Cloudflare (CDN and Onering customers all arrive from its addresses, which
+the flood guard skips too). A ban or an unban starts the count again, so an
+unbanned address is not banned again for the same old failures. The
+address is taken from the end of each log line: a username cannot get
+someone else's address banned. Since root password guessing that arrives
+from this server itself (through Squid or a customer's SSH tunnel) cannot be
+banned, while root may log in with a password (`PermitRootLogin yes`),
+OpenSSH refuses root *passwords* from loopback, this server's own
+addresses and the OpenVPN/WireGuard customers' subnets
+(`/etc/ssh/sshd_config.d/90-nadia-local-root.conf`; a root SSH key still
+works there). Logging in as root from anywhere else is unchanged; an admin
+connected to this server's own VPN or tunnel must disconnect it (or use a
+key) to log in as root with a password.
+
+Bans are logged as `ip-ban` in the journal (menu `11`, or
+`journalctl -t ip-ban`). fail2ban (Security hardening) can run beside it.
 
 ## /run/sshd
 

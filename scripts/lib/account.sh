@@ -89,12 +89,14 @@ _zivpn_sync() {
     # An empty list must not mean "no password needed": keep one that
     # nobody knows, generated once so it does not cause a restart each time.
     [[ -s "$ZIVPN_LOCK" ]] || ( umask 077; gen_pass 32 >"$ZIVPN_LOCK" )
-    want=$(jq -nc --arg p "$(cat "$ZIVPN_LOCK")" '[$p]')
+    want=$(jq -Rsc 'rtrimstr("\n") | [.]' <"$ZIVPN_LOCK")
   fi
   have=$(jq -c '.auth.config // [] | unique' "$ZIVPN_CONF" 2>/dev/null)
   [[ "$want" == "$have" ]] && return 0
   tmp=$(mktemp "${ZIVPN_CONF}.XXXXXX") || return 1
-  if jq --argjson pw "$want" '.auth.mode = "passwords" | .auth.config = $pw' "$ZIVPN_CONF" >"$tmp" 2>/dev/null; then
+  # The list reaches jq on stdin, not on its command line (readable in /proc).
+  if jq --slurpfile pw /dev/stdin '.auth.mode = "passwords" | .auth.config = $pw[0]' "$ZIVPN_CONF" \
+       <<<"$want" >"$tmp" 2>/dev/null; then
     chmod 600 "$tmp"; mv -f "$tmp" "$ZIVPN_CONF"
   else
     rm -f "$tmp"; return 1
@@ -104,24 +106,46 @@ _zivpn_sync() {
 }
 
 # ---- SSH ACCOUNTS ----
-# Date to give useradd/chage -E for an expiry time. PAM treats an account as
-# expired from 00:00 UTC on that date (07:00 WIB), so passing the real date
-# cut customers off up to a day early and made a 60m/2h trial dead on arrival
-# over OpenSSH and OpenVPN. Use the following day; xp-ssh removes the account
-# at the exact time.
+# The expiry to give useradd/chage -E, as a day number (days since
+# 1970-01-01 UTC; both take one). PAM treats an account as expired from 00:00
+# UTC on that day, so the real date cut customers off early and made a
+# 60m/2h trial dead on arrival over OpenSSH and OpenVPN. Use the UTC day after
+# the expiry: a date in the server's time zone was still early west of UTC.
+# xp-ssh removes the account at the exact time.
 # Prints nothing and fails for anything but a plain epoch: values come from
 # the database, and bash would run a command hidden in one ("a[$(cmd)]")
 # during the arithmetic.
 acc_shadow_date() {
   [[ "$1" =~ ^[0-9]{1,12}$ ]] || return 1
-  date -d "@$(( 10#$1 + 86400 ))" +%Y-%m-%d
+  echo $(( 10#$1 / 86400 + 1 ))
+}
+
+# Names a customer may not have: root and the service users this project
+# creates (one made before its service was installed would be adopted as
+# the service's user, then killed and deleted when the customer expires).
+AS_RESERVED_USERS="root xray noobzvpns badvpn haproxy dropbear nobody"
+acc_reserved_name() { [[ " ${AS_RESERVED_USERS} " == *" ${1,,} "* ]]; }
+
+# True for a local user that is a customer's: uid 1000-59999 and a nologin
+# shell, as useradd makes them here. Everything that kills, locks, changes or
+# deletes a Unix user checks this first, so a database row named after a
+# system user (root, xray, haproxy) never reaches pkill -u, chpasswd or
+# userdel.
+acc_is_customer_user() {
+  local ent uid shell
+  ent=$(getent passwd "$1") || return 1
+  uid=$(cut -d: -f3 <<<"$ent"); shell=$(cut -d: -f7 <<<"$ent")
+  [[ "$uid" =~ ^[0-9]{1,9}$ ]] && (( uid >= 1000 && uid < 60000 )) || return 1
+  [[ "$shell" == */nologin || "$shell" == */false ]]
 }
 
 # Set a Unix password. A stored secret with a control character (a newline
-# would add a second "user:password" line, e.g. for root) is refused.
+# would add a second "user:password" line, e.g. for root) is refused, and so
+# is any user that is not a customer's.
 acc_set_password() {
   local user="$1" pass="$2"
   valid_username "$user" || return 1
+  acc_is_customer_user "$user" || { err "'${user}' is not a customer account" >&2; return 1; }
   [[ -n "$pass" && "$pass" != *[[:cntrl:]]* ]] || { err "unusable password stored for '${user}'" >&2; return 1; }
   printf '%s:%s\n' "$user" "$pass" | chpasswd
 }
@@ -132,7 +156,9 @@ acc_set_password() {
 acc_password_taken() {
   local pass="$1"
   db_secret_in_use "$pass" && return 0
-  [[ -f "$ZIVPN_EXTRA" ]] && grep -qxF -- "$pass" "$ZIVPN_EXTRA" && return 0
+  # -f: the password stays off grep's command line (any local user can read
+  # that in /proc).
+  [[ -f "$ZIVPN_EXTRA" ]] && grep -qxF -f <(printf '%s\n' "$pass") "$ZIVPN_EXTRA" && return 0
   return 1
 }
 
@@ -148,14 +174,26 @@ acc_password_taken() {
 acc_ssh_kick() {
   local user="$1" main
   valid_username "$user" || return 1
-  pkill -KILL -u "$user" 2>/dev/null
+  # A system user (a row named root or xray) is never touched.
+  if id "$user" &>/dev/null; then
+    acc_is_customer_user "$user" || return 1
+    pkill -KILL -u "$user" 2>/dev/null
+  fi
   main=$(systemctl show -p MainPID --value dropbear 2>/dev/null)
   [[ "$main" =~ ^[1-9][0-9]*$ ]] || return 0
-  local -A last_ts last_user
+  local -A live last_ts last_user
   local ts pid u line now start et
+  # Only the listener's children can be sessions: the logs are read for
+  # those PIDs alone (a busy auth.log has thousands of logins, and each one
+  # took a date process, under the account lock).
+  while read -r pid; do
+    [[ "$pid" =~ ^[0-9]+$ ]] && live[$pid]=1
+  done < <(ps -o pid= --ppid "$main" 2>/dev/null)
+  (( ${#live[@]} > 0 )) || return 0
   # "<epoch> <pid> <user>" for every Dropbear password login.
   while read -r ts pid u; do
     [[ "$ts" =~ ^[0-9]+$ && "$pid" =~ ^[0-9]+$ && -n "$u" ]] || continue
+    [[ -n "${live[$pid]:-}" ]] || continue
     if [[ -z "${last_ts[$pid]:-}" ]] || (( ts >= ${last_ts[$pid]} )); then
       last_ts[$pid]=$ts; last_user[$pid]=$u
     fi
@@ -167,6 +205,7 @@ acc_ssh_kick() {
         | while IFS= read -r line; do
             [[ "$line" =~ dropbear\[([0-9]+)\]:\ Password\ auth\ succeeded\ for\ \'([A-Za-z0-9_]+)\' ]] || continue
             pid=${BASH_REMATCH[1]}; u=${BASH_REMATCH[2]}
+            [[ -n "${live[$pid]:-}" ]] || continue
             # RFC 3339 ("2026-12-06T05:59:39.49+07:00 host ...") or classic
             # syslog ("Dec  6 05:59:39 host ...") timestamps.
             if [[ "$line" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+) ]]; then
@@ -205,6 +244,7 @@ _acc_ssh_create_at() {
   local user="$1" pass="$2" limit_ip="$3" exp_epoch="$4" detail="${5:-}"
   local exp_system
   valid_username "$user" || { err "invalid username"; return 1; }
+  acc_reserved_name "$user" && { err "username '$user' is reserved for the system"; return 9; }
   valid_password "$pass" || { err "password must be ${PASSWORD_RULE}"; return 8; }
   [[ "$limit_ip" =~ ^[0-9]{1,6}$ ]] || { err "invalid IP limit"; return 1; }
   limit_ip=$(( 10#$limit_ip ))
@@ -241,6 +281,11 @@ _acc_ssh_delete() {
   # Mark it deleted first: if the database cannot be written, nothing else
   # is touched and the caller is told so.
   db_set_status "ssh" "$user" "deleted" || { err "database update failed; account not deleted"; return 1; }
+  # A system user with this name (root, xray) is never deleted.
+  if id "$user" &>/dev/null && ! acc_is_customer_user "$user"; then
+    db_set_status "ssh" "$user" "${prev:-active}"
+    err "'$user' is a system user, not a customer account; nothing deleted"; return 1
+  fi
   # Kick only this customer; restarting Dropbear dropped every customer.
   acc_ssh_kick "$user"
   if id "$user" &>/dev/null && ! userdel --force "$user" >/dev/null 2>&1; then
@@ -267,6 +312,7 @@ _acc_ssh_renew() {
   new=$(( base + 10#$days * 86400 ))
   exp_system=$(acc_shadow_date "$new")
   if id "$user" &>/dev/null; then
+    acc_is_customer_user "$user" || { err "'$user' is a system user, not a customer account" >&2; return 1; }
     chage -E "$exp_system" "$user" 2>/dev/null || { err "chage failed for '$user'" >&2; return 1; }
   else
     # xp-ssh removed the Unix user when the account expired. Put it back
@@ -277,6 +323,8 @@ _acc_ssh_renew() {
     nologin=$(ensure_nologin_shell); [[ -z "$nologin" ]] && nologin=/usr/sbin/nologin
     useradd -e "$exp_system" -M -N -s "$nologin" "$user" >&2 || { err "useradd failed" >&2; return 1; }
     acc_set_password "$user" "$pass" >&2 || { userdel --force "$user" >/dev/null 2>&1; err "chpasswd failed" >&2; return 1; }
+    # A locked account stays locked (db_set_expired keeps it suspended).
+    [[ "$(db_get_field "ssh" "$user" "note")" == "locked" ]] && usermod -L "$user" >/dev/null 2>&1
   fi
   db_set_expired "ssh" "$user" "$new" || { err "database update failed" >&2; return 1; }
   db_audit "renew" "ssh" "$user" "+$((10#$days))d"
@@ -297,6 +345,9 @@ _acc_ssh_lock() {
     expired) err "account has expired" >&2; return 1 ;;
     *) err "account not found" >&2; return 4 ;;
   esac
+  if id "$user" &>/dev/null && ! acc_is_customer_user "$user"; then
+    err "'$user' is a system user, not a customer account" >&2; return 1
+  fi
   db_exec "UPDATE accounts SET status='suspended', note='locked', updated_at=strftime('%s','now')
            WHERE protocol='ssh' AND username='$(sql_escape "$user")' AND status IN ('active','suspended');" \
     || { err "database update failed" >&2; return 1; }
@@ -322,6 +373,9 @@ _acc_ssh_unlock() {
     || { err "account has expired; renew it instead" >&2; return 1; }
   if [[ -n "$pass" ]]; then
     _acc_ssh_set_password "$user" "$pass" || return $?
+  fi
+  if id "$user" &>/dev/null && ! acc_is_customer_user "$user"; then
+    err "'$user' is a system user, not a customer account" >&2; return 1
   fi
   if ! id "$user" &>/dev/null; then
     # Gone (a restore rebuilds only active accounts): put it back.

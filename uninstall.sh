@@ -38,7 +38,7 @@ fi
 echo "[1/8] Stopping and disabling services..."
 SERVICES=(
     haproxy nginx dropbear ssh-ws slowdns badvpn badvpn@7100 badvpn@7200 badvpn@7300
-    zivpn squid xray noobzvpns nadia-wg nadia-ovpn-net
+    zivpn squid xray noobzvpns nadia-wg nadia-ovpn-net nadia-ipban nadia-ipban-scan.timer nadia-ipban-scan.service
     autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
     ssh-guard.timer
     nadia-api.service nadia-api.socket nadia-api-exec.socket
@@ -58,6 +58,10 @@ rm -f /etc/systemd/system/zivpn.service
 rm -f /etc/systemd/system/xray.service
 rm -f /etc/systemd/system/noobzvpns.service
 rm -f /etc/systemd/system/nadia-wg.service /etc/sysctl.d/90-nadia-wg.conf
+rm -f /etc/systemd/system/nadia-ipban.service /etc/systemd/system/nadia-ipban-scan.service \
+      /etc/systemd/system/nadia-ipban-scan.timer /etc/systemd/system/nftables.service.d/nadia-ipban.conf
+nft delete table inet nadia_ban 2>/dev/null
+rm -f /etc/ssh/sshd_config.d/90-nadia-local-root.conf
 rm -f /etc/systemd/system/nadia-ovpn-net.service \
       /etc/systemd/system/nftables.service.d/nadia-wg.conf \
       /etc/systemd/system/nftables.service.d/nadia-ovpn-net.conf
@@ -119,6 +123,10 @@ if [[ -f /etc/ssh/sshd_config ]]; then
     echo "  sshd_config cleaned (Banner + extra ports), port 22 kept."
     # The installer also turned on root and password logins. Turning them off
     # here could lock out an admin who has no key, so it is left to them.
+    if [[ -f /etc/ssh/sshd_config.d/00-ssh-only.conf ]]; then
+        echo "  /etc/ssh/sshd_config.d/00-ssh-only.conf keeps password login on;"
+        echo "  delete it (then: systemctl reload ssh) to go back to the image's setting."
+    fi
     if [[ -f /etc/ssh/sshd_config.ssh-only.bak ]]; then
         echo "  Root/password login is still allowed. Your pre-install settings:"
         grep -E '^[[:space:]]*#?[[:space:]]*(PermitRootLogin|PasswordAuthentication)[[:space:]]' \
@@ -160,7 +168,8 @@ for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     cek-user cert-deploy expire-all net-guard zivpn-sync squid-rules \
     haproxy-cfg menu-xray xray-setup xray-sync xp-xray limit-ip-xray quota-xray \
     api-setup api-exec menu-api \
-    menu-noobz noobz-setup noobz-sync xp-noobz udpgw-setup menu-wg wg-setup xp-wg sys-tune ovpn-net; do
+    menu-noobz noobz-setup noobz-sync xp-noobz udpgw-setup menu-wg wg-setup xp-wg sys-tune ovpn-net \
+    ssh-guard ip-ban menu-ipban; do
     rm -f "/usr/local/sbin/$cmd"
 done
 
@@ -194,7 +203,10 @@ if [[ -f /etc/nginx/nginx.conf ]] && grep -q "nadia.conf" /etc/nginx/nginx.conf;
 fi
 rm -f  /etc/haproxy/haproxy.cfg
 rm -f  /etc/haproxy/haproxy.pem
-rm -rf /etc/dropbear
+# Only the host keys the installer generated: /etc/dropbear/initramfs belongs
+# to dropbear-initramfs (remote unlock of an encrypted disk at boot).
+rm -f /etc/dropbear/dropbear_{rsa,dss,ecdsa,ed25519}_host_key /etc/dropbear/localoptions.h
+rmdir /etc/dropbear 2>/dev/null
 # Only what the installer put under /etc/openvpn: the package's own files and
 # any configs of the admin's stay.
 rm -rf /etc/openvpn/easy-rsa
@@ -259,10 +271,9 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet fail2ban 
 fi
 rm -f /etc/squid/passwd 2>/dev/null
 if [[ -f /etc/squid/conf.d/nadia.conf ]]; then
+    # Squid was stopped and disabled in step 1: restarting it here started it
+    # again, as a proxy nobody manages any more.
     rm -f /etc/squid/conf.d/nadia.conf
-    if command -v squid >/dev/null 2>&1 && squid -k parse >/dev/null 2>&1; then
-        systemctl restart squid >/dev/null 2>&1
-    fi
 fi
 
 echo "[8/8] Cleaning up leftover firewall rules from older versions..."

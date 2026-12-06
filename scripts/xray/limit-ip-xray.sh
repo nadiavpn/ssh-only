@@ -24,15 +24,16 @@ xr_installed || exit 0
 WINDOW="${XR_LIMIT_WINDOW:-120}"
 LOCK_MIN="${XR_LIMIT_LOCK_MIN:-15}"
 now=$(date +%s)
-cutoff=$(date -d "@$(( now - WINDOW ))" '+%Y/%m/%d %H:%M:%S')
+win=$(xr_log_window "$WINDOW") || exit 0
+cutoff="${win%|*}"; upto="${win#*|}"
 
 # "user@proto count" for every account seen in the window.
 declare -A SEEN
 while read -r em n; do
   [[ -n "$em" && "$n" =~ ^[0-9]+$ ]] && SEEN[$em]=$n
 done < <(
-  tail -n 50000 "$XR_ACCESS_LOG" 2>/dev/null | awk -v c="$cutoff" '
-    $3 == "from" && $5 == "accepted" && ($1 " " substr($2, 1, 8)) >= c {
+  tail -n 50000 "$XR_ACCESS_LOG" 2>/dev/null | awk -v c="$cutoff" -v t="$upto" '
+    $3 == "from" && $5 == "accepted" && ($1 " " substr($2, 1, 8)) >= c && ($1 " " substr($2, 1, 8)) <= t {
       ip = $4; sub(/^(tcp|udp):/, "", ip); sub(/:[0-9]+$/, "", ip); gsub(/[][]/, "", ip)
       em = ""; for (i = 6; i <= NF; i++) if ($i == "email:") em = $(i + 1)
       if (em != "" && ip != "127.0.0.1" && ip != "::1") print em, ip

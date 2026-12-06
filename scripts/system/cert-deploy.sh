@@ -34,6 +34,8 @@ EOF
 # Nadia VPN SSH Only: a standalone renewal needs port 80, which HAProxy holds.
 d=$(cat /etc/ssh-only/domain 2>/dev/null)
 if grep -qs '^authenticator = standalone' "/etc/letsencrypt/renewal/${d}.conf"; then
+  # Back in 5 minutes even if certbot dies before the post hook.
+  systemd-run --quiet --unit=ssh-only-haproxy-guard --on-active=300 /bin/systemctl start haproxy >/dev/null 2>&1
   systemctl stop haproxy
 fi
 exit 0
@@ -48,12 +50,41 @@ EOF
   exit 0
 fi
 
+# --to-webroot: a certificate issued --standalone (the fallback when the
+# webroot check failed) renewed the same way, stopping HAProxy, and every
+# customer with it, at each renewal. Switch its renewal to the webroot, but
+# only once a dry run against Let's Encrypt's staging server (no rate limit,
+# nothing saved) passes with it; otherwise the file is put back.
+if [[ "${1:-}" == "--to-webroot" ]]; then
+  d=$(cat "$AS_DOMAIN_FILE" 2>/dev/null); conf="/etc/letsencrypt/renewal/${d}.conf"
+  webroot=/var/www/html/nadia
+  [[ -n "$d" ]] && grep -qx 'authenticator = standalone' "$conf" 2>/dev/null || exit 0
+  systemctl is-active --quiet haproxy && systemctl is-active --quiet nginx \
+    && grep -qs 'is_acme' /etc/haproxy/haproxy.cfg || { warn "HAProxy/nginx not ready for the webroot; renewals stay standalone."; exit 1; }
+  bak=$(mktemp) || exit 1
+  cp -p "$conf" "$bak"
+  sed -i "s|^authenticator = standalone\$|authenticator = webroot\nwebroot_path = ${webroot},|" "$conf"
+  mkdir -p "${webroot}/.well-known/acme-challenge"
+  if certbot renew --dry-run --cert-name "$d" --no-random-sleep-on-renew >>/var/log/ssh-only-certbot.log 2>&1; then
+    rm -f "$bak"; ok "Renewals of ${d} now use the webroot: HAProxy keeps running."
+    exit 0
+  fi
+  cp -p "$bak" "$conf"; rm -f "$bak"
+  warn "The webroot dry run failed (/var/log/ssh-only-certbot.log); renewals stay standalone."
+  exit 1
+fi
+
 domain=$(cat "$AS_DOMAIN_FILE" 2>/dev/null)
 [[ -n "$domain" ]] || { err "No domain set in ${AS_DOMAIN_FILE}."; exit 1; }
 live="/etc/letsencrypt/live/${domain}"
 
-# certbot names the renewed lineage; another certificate on this host is not ours.
-if [[ -n "${RENEWED_LINEAGE:-}" && "$RENEWED_LINEAGE" != "$live" ]]; then exit 0; fi
+# certbot names the renewed lineage; another certificate on this host is not
+# ours. Said in the log: after a domain change without a new certificate,
+# this is why HAProxy's copy is no longer refreshed.
+if [[ -n "${RENEWED_LINEAGE:-}" && "$RENEWED_LINEAGE" != "$live" ]]; then
+  echo "cert-deploy: ${RENEWED_LINEAGE} renewed, but this server's domain is ${domain}; HAProxy's certificate left as is" >&2
+  exit 0
+fi
 
 crt="${live}/fullchain.pem"
 key="${live}/privkey.pem"
@@ -88,7 +119,8 @@ fi
 rm -f "${pem}.prev"
 
 if systemctl is-active --quiet haproxy; then
-  systemctl reload haproxy && ok "Certificate for ${domain} installed; HAProxy reloaded."
+  if systemctl reload haproxy; then ok "Certificate for ${domain} installed; HAProxy reloaded."
+  else err "Certificate for ${domain} installed, but HAProxy did not reload: systemctl status haproxy"; fi
 else
   ok "Certificate for ${domain} installed (HAProxy is not running)."
 fi

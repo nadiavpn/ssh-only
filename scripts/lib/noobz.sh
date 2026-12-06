@@ -195,6 +195,8 @@ _nz_create_at() {
   nz_proto_ok "$proto" || { err "unknown protocol" >&2; return 1; }
   nz_valid_username "$user" || { err "invalid username (NoobzVPN: 3-16 letters, numbers, _)" >&2; return 1; }
   valid_password "$secret" || { err "invalid password" >&2; return 8; }
+  # NoobzVPN's CLI takes it as "-p PASS": one starting with "-" reads as an option.
+  [[ "$secret" == -* ]] && { err "a NoobzVPN password cannot start with '-'" >&2; return 8; }
   [[ "$limit_ip" =~ ^[0-9]{1,6}$ ]] || { err "invalid IP limit" >&2; return 1; }
   [[ "$exp_epoch" =~ ^[0-9]{1,12}$ ]] || { err "invalid expiry" >&2; return 1; }
   [[ "$quota" =~ ^[0-9]{1,6}$ ]] || { err "invalid quota (GB)" >&2; return 1; }
@@ -230,11 +232,24 @@ _nz_delete() {
 }
 
 # NoobzVPN's traffic counter for USER back to 0 (its "reset" also forgets
-# the devices it saw).
+# the devices it saw, and its own quota counts from there). When NoobzVPN is
+# down or refuses, the user is listed in NZ_RESET_PENDING and xp-noobz tries
+# again every minute. The panel counts NoobzVPN's traffic as differences
+# (xp-noobz), so a late reset never brings old traffic back.
+NZ_RESET_PENDING="${AS_ETC}/noobz-reset-pending"
+_nz_pending_del() {
+  [[ -f "$NZ_RESET_PENDING" ]] || return 0
+  local tmp; tmp=$(mktemp "${NZ_RESET_PENDING}.XXXXXX") || return 1
+  grep -vxF -- "$1" "$NZ_RESET_PENDING" >"$tmp"; chmod 600 "$tmp"; mv -f "$tmp" "$NZ_RESET_PENDING"
+}
 _nz_reset_usage() {
-  nz_installed && nz_running || return 0
-  nz_cli reset "$1" >/dev/null 2>&1 \
-    || { err "the traffic used is 0 in the panel, but NoobzVPN did not reset its counter" >&2; return 1; }
+  nz_installed || return 0
+  if nz_running && nz_cli reset "$1" >/dev/null 2>&1; then
+    _nz_pending_del "$1"; return 0
+  fi
+  grep -qxF -- "$1" "$NZ_RESET_PENDING" 2>/dev/null || ( umask 077; printf '%s\n' "$1" >>"$NZ_RESET_PENDING" )
+  warn "NoobzVPN did not reset its counter for '$1' now; it is retried every minute" >&2
+  return 0
 }
 
 # nz_renew PROTO USER DAYS [QUOTA_GB]: prints the new expiry (epoch). Like
@@ -308,6 +323,8 @@ _nz_set_secret() {
   local proto="$1" user="$2" secret="$3" old
   nz_proto_ok "$proto" || return 1
   valid_password "$secret" || { err "invalid password" >&2; return 8; }
+  # NoobzVPN's CLI takes it as "-p PASS": one starting with "-" reads as an option.
+  [[ "$secret" == -* ]] && { err "a NoobzVPN password cannot start with '-'" >&2; return 8; }
   old=$(db_get_field "$proto" "$user" "secret")
   [[ -n "$old" ]] && db_account_exists "$proto" "$user" || { err "account not found" >&2; return 4; }
   [[ "$old" == "$secret" ]] && return 0

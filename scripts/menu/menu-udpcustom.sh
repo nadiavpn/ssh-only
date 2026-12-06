@@ -67,6 +67,10 @@ uc_download() {
   if ! curl -fsSL "$url" -o "$tmp"; then
     err "Gagal mengunduh: $url"; rm -f "$tmp"; return 1
   fi
+  if ! asset_ok "$tmp" "$asset"; then
+    err "${asset}: unduhan tidak cocok dengan checksum yang dikenal; tidak dipasang."
+    rm -f "$tmp"; return 1
+  fi
   if [ "$(head -c 4 "$tmp" | od -An -c | tr -d ' \n')" != "177ELF" ]; then
     err "File terunduh bukan biner Linux."; rm -f "$tmp"; return 1
   fi
@@ -86,7 +90,11 @@ uc_gencert() {
 # Write a fresh config: uc_write_conf LISTEN [PASSWORD...]. Built by jq, so
 # no value is pasted into JSON text: SSH passwords may hold '"', '\' or ','.
 # The temp file is created 0600 (customer passwords live here) and renamed.
-uc_write_conf() {
+# Every write of the config or of the manual password list runs under the
+# account lock, like zivpn_sync (minute job, API) which rewrites the same
+# file: otherwise one of two writes was lost (a new port silently reverted).
+uc_write_conf() { acc_locked _uc_write_conf "$@"; }
+_uc_write_conf() {
   local listen="$1" tmp; shift
   mkdir -p "$UC_DIR"; chmod 755 "$UC_DIR"
   tmp=$(mktemp "${UC_CONF}.XXXXXX") || return 1
@@ -100,7 +108,8 @@ uc_write_conf() {
 }
 
 # Change only "listen", leaving every other key (and the password list) as is.
-uc_set_listen() {
+uc_set_listen() { acc_locked _uc_set_listen "$@"; }
+_uc_set_listen() {
   local tmp; tmp=$(mktemp "${UC_CONF}.XXXXXX") || return 1
   if jq --arg l ":$1" '.listen = $l' "$UC_CONF" >"$tmp" 2>/dev/null; then
     chmod 600 "$tmp"; mv -f "$tmp" "$UC_CONF"
@@ -185,8 +194,7 @@ uc_install() {
     uc_write_conf "$(uc_port | grep -E '^[0-9]+(-[0-9]+)?$' || echo "$UC_PORT_DEFAULT")" "$newpw"
     # Keep it as a manual password, next to the SSH accounts' ones.
     # The redirect is inside the subshell, so the file is created under umask 077.
-    ( umask 077; { grep -vx 'zi' "$ZIVPN_EXTRA" 2>/dev/null; echo "$newpw"; } >"${ZIVPN_EXTRA}.new" ) &&
-      mv -f "${ZIVPN_EXTRA}.new" "$ZIVPN_EXTRA"
+    acc_locked uc_extra_put "$( { grep -vx 'zi' "$ZIVPN_EXTRA" 2>/dev/null; echo "$newpw"; } )"
     ok "Password manual UDP Custom: ${newpw}"
   fi
   chmod 600 "$UC_CONF" 2>/dev/null
@@ -258,7 +266,7 @@ uc_set_port() {
     if ! uc_active; then
       err "zivpn tidak mau jalan di :${listen}. Log:"
       journalctl -u zivpn -n 8 --no-pager 2>/dev/null | sed 's/^/    /'
-      mv -f "$bak" "$UC_CONF"
+      acc_locked mv -f "$bak" "$UC_CONF"
       systemctl restart zivpn >/dev/null 2>&1
       sleep 2
       if uc_active; then warn "Port lama dipulihkan: :$(uc_port)."
@@ -271,6 +279,11 @@ uc_set_port() {
   sleep 1
 }
 
+# The manual password list from $1 (one per line), written 0600 and renamed.
+uc_extra_put() {
+  local tmp; tmp=$(mktemp "${ZIVPN_EXTRA}.XXXXXX") || return 1
+  printf '%s' "$1" | grep -v '^$' >"$tmp"; chmod 600 "$tmp"; mv -f "$tmp" "$ZIVPN_EXTRA"
+}
 uc_extra_list() { grep -v '^$' "$ZIVPN_EXTRA" 2>/dev/null | paste -sd, -; }
 uc_ssh_count() { db_query "SELECT COUNT(*) FROM accounts WHERE protocol='ssh' AND status='active';" 2>/dev/null; }
 
@@ -300,7 +313,7 @@ uc_set_pass() {
     done
   fi
   # The redirect is inside the subshell, so a new file is created under umask 077.
-  ( umask 077; { [[ ${#pw[@]} -gt 0 ]] && printf '%s\n' "${pw[@]}"; true; } >"$ZIVPN_EXTRA" )
+  acc_locked uc_extra_put "$( [[ ${#pw[@]} -gt 0 ]] && printf '%s\n' "${pw[@]}" )"
   db_init >/dev/null 2>&1
   if zivpn_sync; then ok "Password manual diperbarui (${#pw[@]} entri)."; else err "Gagal menulis ${UC_CONF}."; fi
   sleep 1

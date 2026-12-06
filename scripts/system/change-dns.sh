@@ -9,58 +9,93 @@
 G='\033[0;32m'
 : "${NC:=}"
 
-mdns() {
-    clear
-    echo -e "\e[36m╒════════════════════════════════════════════╕\033[0m"
-    echo -e " \E[0;41;36m                 DNS CHANGER                \E[0m"
-    echo -e "\e[36m╘════════════════════════════════════════════╛\033[0m"
-    dnsfile="/root/.dns"
-    if test -f "$dnsfile"; then
-        echo -e "   Active DNS : \033[1;37m$(cat /root/.dns)\033[0m"
-    fi
-    echo -e "
- [1]  Temporary DNS (reset on reboot)
- [2]  Permanent DNS (locked)
- [3]  Reset DNS to Default (8.8.8.8)
- [4]  Back"
-    echo ""
-    read -rp "Select [1-4] : " dns
-    case $dns in
-    1)
-        read -rp "Insert DNS : " dns1
-        [[ -z "$dns1" ]] && { echo "DNS required!"; sleep 1; mdns; return; }
-        chattr -i /etc/resolv.conf 2>/dev/null
-        echo "nameserver $dns1" > /etc/resolv.conf
-        echo "$dns1" > /root/.dns
-        echo -e "${G}DNS $dns1 applied (temporary).${NC}"
-        sleep 1; mdns
-        ;;
-    2)
-        read -rp "Insert DNS : " dns2
-        [[ -z "$dns2" ]] && { echo "DNS required!"; sleep 1; mdns; return; }
-        chattr -i /etc/resolv.conf 2>/dev/null
-        echo "nameserver $dns2" > /etc/resolv.conf
-        chattr +i /etc/resolv.conf 2>/dev/null
-        echo "$dns2" > /root/.dns
-        if [[ -x /usr/bin/resolvconf || -x /usr/sbin/resolvconf ]]; then
-        printf 'nameserver %s\n' "$dns2" | resolvconf -a "ssh-only-$dns2" -m 0 -x 2>/dev/null || echo "nameserver $dns2" > /etc/resolv.conf
-    fi
-    echo -e "${G}DNS $dns2 applied (permanent/locked).${NC}"
-        sleep 1; mdns
-        ;;
-    3)
-        read -rp "Reset to default DNS? [Y/N]: " -e ans
-        if [[ "$ans" =~ ^[Yy]$ ]]; then
-            chattr -i /etc/resolv.conf 2>/dev/null
-            rm -f /root/.dns
-            echo "nameserver 8.8.8.8" > /etc/resolv.conf
-            echo -e "[ ${G}INFO${NC} ] Reset to default DNS (8.8.8.8)"
+# DNS_ADDRS from what was typed: one or two IPv4/IPv6 addresses (space or
+# comma between). A name or a typo written to resolv.conf left the server
+# without DNS: customers' browsing through Dropbear and OpenSSH, Telegram,
+# certbot and apt all failed, and "permanent" then locked the file.
+dns_parse() {
+    local a n=0
+    DNS_ADDRS=()
+    for a in ${1//,/ }; do
+        if [[ "$a" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+            ip -4 route get "$a" >/dev/null 2>&1 || return 1
+        elif [[ "$a" =~ ^[0-9A-Fa-f:]+$ && "$a" == *:* ]]; then
+            ip -6 route get "$a" >/dev/null 2>&1 || return 1
+        else
+            return 1
         fi
-        sleep 1; mdns
-        ;;
-    4) clear ; menu-system ;;
-    *) mdns ;;
-    esac
+        DNS_ADDRS+=("$a"); n=$((n + 1))
+    done
+    (( n >= 1 && n <= 2 ))
+}
+
+# Asks a test question to each server; true when one answers.
+dns_answers() {
+    local a
+    command -v dig >/dev/null 2>&1 || return 0
+    for a in "${DNS_ADDRS[@]}"; do
+        [[ -n "$(dig +short +time=3 +tries=1 @"$a" google.com A 2>/dev/null | head -1)" ]] && return 0
+    done
+    return 1
+}
+
+# dns_apply lock|nolock
+dns_apply() {
+    local mode="$1" input a c
+    read -rp "Insert DNS (e.g. 1.1.1.1 8.8.8.8): " input || return 1
+    if ! dns_parse "$input"; then
+        echo "Enter one or two IP addresses (IPv4 or IPv6), not a name."; sleep 2; return 1
+    fi
+    if ! dns_answers; then
+        echo "No answer from ${DNS_ADDRS[*]}: with it, this server cannot resolve names."
+        read -rp "Use it anyway? [y/N]: " c || return 1
+        [[ "$c" =~ ^[Yy]$ ]] || return 1
+    fi
+    chattr -i /etc/resolv.conf 2>/dev/null
+    { for a in "${DNS_ADDRS[@]}"; do echo "nameserver $a"; done; } >/etc/resolv.conf
+    [[ "$mode" == lock ]] && chattr +i /etc/resolv.conf 2>/dev/null
+    echo "${DNS_ADDRS[*]}" >/root/.dns
+    if [[ "$mode" == lock ]]; then
+        echo -e "${G}DNS ${DNS_ADDRS[*]} applied (locked against changes).${NC}"
+    else
+        echo -e "${G}DNS ${DNS_ADDRS[*]} applied.${NC}"
+    fi
+    sleep 1
+}
+
+mdns() {
+    while true; do
+        clear
+        echo -e "\e[36m╒════════════════════════════════════════════╕\033[0m"
+        echo -e " \E[0;41;36m                 DNS CHANGER                \E[0m"
+        echo -e "\e[36m╘════════════════════════════════════════════╛\033[0m"
+        if [[ -f /root/.dns ]]; then
+            echo -e "   Active DNS : \033[1;37m$(cat /root/.dns)\033[0m"
+        fi
+        echo -e "
+ [1]  Set DNS (other tools may change it later)
+ [2]  Set DNS and lock it (chattr +i)
+ [3]  Reset DNS to Default (8.8.8.8, 1.1.1.1)
+ [4]  Back"
+        echo ""
+        # No input (stdin closed): leave instead of looping.
+        read -rp "Select [1-4] : " dns || { clear; menu-system; return; }
+        case $dns in
+        1) dns_apply nolock ;;
+        2) dns_apply lock ;;
+        3)
+            read -rp "Reset to default DNS? [Y/N]: " -e ans
+            if [[ "$ans" =~ ^[Yy]$ ]]; then
+                chattr -i /etc/resolv.conf 2>/dev/null
+                rm -f /root/.dns
+                printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' >/etc/resolv.conf
+                echo -e "[ ${G}INFO${NC} ] Reset to default DNS (8.8.8.8, 1.1.1.1)"
+            fi
+            sleep 1
+            ;;
+        4) clear; menu-system; return ;;
+        esac
+    done
 }
 
 mdns

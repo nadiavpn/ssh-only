@@ -133,6 +133,13 @@ if [[ "$OS_OK" -ne 1 ]]; then
 fi
 OS_RELEASE_NOTE="${PRETTY_NAME:-Debian/Ubuntu}"
 print_info "OS: ${OS_RELEASE_NOTE} (supported)"
+
+# A fresh VPS often runs apt-daily / unattended-upgrades for minutes after its
+# first boot. apt-get then failed at once on the lock, silently (its output
+# goes to /dev/null here), and parts of the install were simply missing.
+# Every apt-get of this run (and of the helpers it starts) waits instead.
+APT_CONFIG_FILE=/run/ssh-only-apt.conf
+printf 'DPkg::Lock::Timeout "600";\n' >"$APT_CONFIG_FILE" 2>/dev/null && export APT_CONFIG="$APT_CONFIG_FILE"
 export DEBIAN_FRONTEND=noninteractive
 
 detect_resources
@@ -326,6 +333,16 @@ sed -i 's/#Port 22/Port 22/g' sshd_config
 sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/g' sshd_config
 sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/g' sshd_config
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' sshd_config
+# Cloud images ship /etc/ssh/sshd_config.d/50-cloud-init.conf with
+# "PasswordAuthentication no". sshd keeps the first value it reads and the
+# Include is at the top of sshd_config, so that file won over the line above
+# and every customer's password login on OpenSSH was refused. This one sorts
+# first. Root keeps whatever PermitRootLogin says (prohibit-password: keys).
+if grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' sshd_config; then
+  mkdir -p sshd_config.d
+  printf '%s\n' '# Nadia VPN SSH Only: customers log in with a password.' 'PasswordAuthentication yes' \
+    >sshd_config.d/00-ssh-only.conf
+fi
 
 # Keepalive: stops long-lived tunnels from being dropped by NAT/idle timeouts.
 # Same values the nadiavpn/sshws project uses.
@@ -484,7 +501,19 @@ systemctl daemon-reload
 # So the reason is captured, written to a log file for later inspection, and
 # the port is checked before telling the operator SSH is down.
 RESTART_LOG=/var/log/ssh-only-restart.log
-restart_ssh() { systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; }
+# Ubuntu 22.10+ starts sshd from ssh.socket, which listens on port 22 only:
+# the Port lines written above were ignored and customers' SSH ports stayed
+# closed. Switch back to the plain service (Ubuntu's documented way), which
+# reads them. Debian's own ssh.socket is disabled by default and left alone.
+ssh_socket_off() {
+  [[ "$(. /etc/os-release 2>/dev/null; echo "${ID:-}")" == ubuntu ]] || return 0
+  systemctl is-enabled --quiet ssh.socket 2>/dev/null || systemctl is-active --quiet ssh.socket 2>/dev/null || return 0
+  systemctl disable --now ssh.socket >/dev/null 2>&1
+  rm -f /etc/systemd/system/ssh.service.d/00-socket.conf /etc/systemd/system/ssh.socket.d/addresses.conf
+  systemctl daemon-reload
+  systemctl enable ssh.service >/dev/null 2>&1
+}
+restart_ssh() { ssh_socket_off; systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; }
 ssh_on_22() { ss -tlnH 2>/dev/null | grep -qE '[:.]22([[:space:]]|$)'; }
 # sshd can be serving other ports while 22 is gone, so "nothing on 22" does
 # not mean "no SSH". Used to avoid a false alarm that sounds like a lockout.
@@ -689,7 +718,7 @@ if [[ -f "/usr/local/sbin/menu" ]]; then
   if [[ "$menu_choice" == "1" ]]; then
     # This installer calls these helpers further down; an older install may
     # not have them, so skipping would leave the API open or Squid unchanged.
-    for helper in net-guard cert-deploy zivpn-sync squid-rules haproxy-cfg xray-setup udpgw-setup wg-setup sys-tune fixlog ovpn-net; do
+    for helper in net-guard cert-deploy zivpn-sync squid-rules haproxy-cfg xray-setup udpgw-setup wg-setup sys-tune fixlog ovpn-net noobz-setup ip-ban; do
       if [[ ! -x "/usr/local/sbin/${helper}" ]]; then
         print_warn "${helper} is missing; updating the menu scripts anyway."
         menu_install_logic
@@ -743,8 +772,19 @@ print_success "Network stack optimized."
 print_header
 echo -e "${LIGHT}Step 2: Server Identification${NC}"
 echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+# SSH_ONLY_DOMAIN=vpn.example.com sets it without asking. On a re-run, Enter
+# keeps the current one (a typo here used to replace it, and the renewals of
+# its certificate then stopped reaching HAProxy).
+cur_domain=""
+[[ -f /etc/ssh-only/domain ]] && cur_domain=$(tr -d '[:space:]' </etc/ssh-only/domain)
 while true; do
-  read -rp "Input Domain Name: " domain
+  if [[ -n "${SSH_ONLY_DOMAIN:-}" ]]; then
+    domain="$SSH_ONLY_DOMAIN"; SSH_ONLY_DOMAIN=""
+  elif ! read -rp "Input Domain Name${cur_domain:+ [${cur_domain}]}: " domain; then
+    # No input at all (stdin closed): asking again would loop forever.
+    print_error "No domain given (run it in a terminal, or set SSH_ONLY_DOMAIN)."; exit 1
+  fi
+  [[ -z "$domain" && -n "$cur_domain" ]] && domain="$cur_domain"
   domain="${domain// /}"; domain="${domain,,}"
   # A pasted URL ("https://vpn.example.com/") broke the certificate step and
   # left 80/443 down; odd characters would also reach nginx and HAProxy.
@@ -755,12 +795,55 @@ echo -e "$domain" >/etc/ssh-only/domain
 print_success "Domain set to: $domain"
 sleep 1
 
+# Known sha256 of the third-party binaries downloaded at install time; they
+# run as root. ZiVPN: zahidbd2/udp-zivpn tag udp-zivpn_1.4.9. dnstt:
+# net2share/dnstt tag "latest" (published 2026-01-24; GitHub's own digests).
+# A file that no longer matches is refused: a changed upload needs a new
+# release of this project, not a silent swap. (Same table in lib/common.sh.)
+asset_sha256() {
+  case "$1" in
+    udp-zivpn-linux-amd64)    echo "df6658c195882ff2f6cefb44050e8cb2c238ceb2b6e3fbefb931698f4f0519cb" ;;
+    udp-zivpn-linux-arm64)    echo "1bc3f0a46db2b4a4771dd08e68e2134c55d7c48874334ed7bba512d983bfa83a" ;;
+    udp-zivpn-linux-arm)      echo "45671cdf1ee995a33273128f8c953747c003da7cdc228b9b34e68e080eb6a123" ;;
+    dnstt-server-linux-amd64) echo "265bad0988988fd6bf07c19c10d61d40c1f2e461080d6c81dbb5f2b1b3f8ae30" ;;
+    dnstt-server-linux-arm64) echo "ac583639210db3a508988cb9b9858532899784e03fc225b5575a0ffe2bce5190" ;;
+    dnstt-client-linux-amd64) echo "ac260d65cb5805190ce9cce248075567e96f7da9b320666f5b9fdf58b802e2e1" ;;
+    dnstt-client-linux-arm64) echo "c439c05bea5b591bf888ad91dd1d0baa1570fa7991ff647cdfb42209bf87eb30" ;;
+    # risqinf/websocket-proxy v1.3.1 (the Go fallback engine; GitHub's digests)
+    ssh-ws-v1.3.1-linux-amd64.tar.gz) echo "df261d8b3f558292e9d3138c5ac9bc7b981921cfaf7084313e5128660fd63dda" ;;
+    ssh-ws-v1.3.1-linux-arm64.tar.gz) echo "b34e872b996ea91b30ee995ff2ee2fce847c6c2e159c68b2f0fdc5ba257aa9ec" ;;
+    ssh-ws-v1.3.1-linux-armv7.tar.gz) echo "14563ab24c7a657e1de6a8d5ff5d04b4ac7a516c6252341763542205fc8f6cf0" ;;
+    *) return 1 ;;
+  esac
+}
+# True when FILE has the known checksum of release asset NAME.
+asset_ok() {
+  local want
+  want=$(asset_sha256 "$2") || return 1
+  [[ "$(sha256sum <"$1" 2>/dev/null | cut -c1-64)" == "$want" ]]
+}
+
 # Install Dropbear 2019.78 (the version this project pins; do not change it,
 # it is the build the VPN apps were tested against).
 DROPBEAR_VERSION="2019.78"
+# The release tarball (the same from both mirrors and as Debian's
+# dropbear_2019.78.orig.tar.bz2).
+DROPBEAR_SHA256="525965971272270995364a0eb01f35180d793182e63dd0b0c3eb0292291644a4"
 dropbear_installed_version() {
   [[ -x /usr/sbin/dropbear ]] || { echo ""; return; }
   /usr/sbin/dropbear -V 2>&1 | head -1 | grep -oE '[0-9]{4}\.[0-9]+' | head -1
+}
+
+# Compile-time limits (localoptions.h, read by the 2019.78 build). Every
+# customer behind HAProxy, ssh-ws or SlowDNS reaches Dropbear from 127.0.0.1,
+# so its cap on connections still logging in per address (5) was one cap for
+# all of them: 5 slow or idle handshakes refused every other login.
+dropbear_localoptions() {
+  cat >localoptions.h <<'EOF'
+/* Nadia VPN SSH Only: customers behind HAProxy and ssh-ws share 127.0.0.1. */
+#define MAX_UNAUTH_PER_IP 64
+#define MAX_UNAUTH_CLIENTS 128
+EOF
 }
 
 dropbear_install_logic() {
@@ -773,15 +856,26 @@ dropbear_install_logic() {
     print_warn "The running Dropbear was left untouched."
     return 1
   fi
+  if ! echo "${DROPBEAR_SHA256}  dropbear-${DROPBEAR_VERSION}.tar.bz2" | sha256sum -c --quiet >/dev/null 2>&1; then
+    print_error "The Dropbear download does not match its known checksum; not installed."
+    print_warn "The running Dropbear was left untouched."
+    rm -f "dropbear-${DROPBEAR_VERSION}.tar.bz2"
+    return 1
+  fi
   if ! tar xjf "dropbear-${DROPBEAR_VERSION}.tar.bz2" >/dev/null 2>&1; then
     print_error "Could not unpack the Dropbear source archive."
     rm -f "dropbear-${DROPBEAR_VERSION}.tar.bz2"
     return 1
   fi
   cd "dropbear-${DROPBEAR_VERSION}" || exit 1
-  ./configure --prefix=/usr --sysconfdir=/etc/dropbear >/dev/null 2>&1
-  make -j"$(nproc)" >/dev/null 2>&1
-  make install >/dev/null 2>&1
+  dropbear_localoptions
+  if ! { ./configure --prefix=/usr --sysconfdir=/etc/dropbear >/dev/null 2>&1 &&
+         make -j"$(nproc)" >/dev/null 2>&1 && make install >/dev/null 2>&1; }; then
+    cd .. && rm -fr dropbear*
+    print_error "Dropbear ${DROPBEAR_VERSION} did not build; see build-essential and zlib1g-dev."
+    print_warn "The running Dropbear (if any) was left untouched."
+    return 1
+  fi
   cd ..
   rm -fr dropbear*
 
@@ -792,7 +886,7 @@ After=network.target rsyslog.service
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dropbear -F -R -B -p 109 -p 143 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
+ExecStart=/usr/sbin/dropbear -g -F -R -B -p 109 -p 143 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
 Restart=always
 
 [Install]
@@ -894,6 +988,12 @@ sshws_install_logic() {
 
   if ! wget -qO "${tmp}/ssh-ws.tar.gz" "${base}/${asset}"; then
     print_error "Failed to download ${asset}."
+    rm -rf "$tmp"
+    return 1
+  fi
+  # The .sha256 inside the archive proves nothing about the archive itself.
+  if ! asset_ok "${tmp}/ssh-ws.tar.gz" "$asset"; then
+    print_error "${asset}: the download does not match its known checksum; not installed."
     rm -rf "$tmp"
     return 1
   fi
@@ -1640,11 +1740,19 @@ ovpn_install_logic() {
   ./easyrsa --batch gen-req server nopass >/dev/null 2>&1
   ./easyrsa --batch sign-req server server >/dev/null 2>&1
   ./easyrsa gen-dh >/dev/null 2>&1
-  openvpn --genkey secret ta.key >/dev/null 2>&1
+  # OpenVPN 2.5+ syntax first, then 2.4's (Ubuntu 20.04).
+  openvpn --genkey secret ta.key >/dev/null 2>&1 || openvpn --genkey --secret ta.key >/dev/null 2>&1
 
   cp pki/ca.crt pki/issued/server.crt pki/private/server.key pki/dh.pem ta.key /etc/openvpn/server/
 
-  PLUGIN_PAM="/usr/lib/x86_64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so"
+  # The PAM plugin's path has the architecture in it (x86_64, aarch64, ...):
+  # take it from the package instead of assuming x86_64.
+  PLUGIN_PAM=$(dpkg -L openvpn 2>/dev/null | grep -m1 '/openvpn-plugin-auth-pam\.so$')
+  [[ -n "$PLUGIN_PAM" ]] || PLUGIN_PAM=$(find /usr/lib -name openvpn-plugin-auth-pam.so 2>/dev/null | head -1)
+  [[ -n "$PLUGIN_PAM" ]] || PLUGIN_PAM="/usr/lib/x86_64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so"
+  # "data-ciphers" is 2.5+; OpenVPN 2.4 (Ubuntu 20.04) stops on it.
+  OVPN_CIPHERS="data-ciphers"
+  [[ "$(openvpn --version 2>/dev/null | head -1 | awk '{print $2}')" == 2.4.* ]] && OVPN_CIPHERS="ncp-ciphers"
 
   cat >/etc/openvpn/server/server-tcp-1194.conf <<EOF
 port 1194
@@ -1664,7 +1772,7 @@ socket-flags TCP_NODELAY
 push "socket-flags TCP_NODELAY"
 keepalive 10 120
 cipher AES-128-GCM
-data-ciphers AES-128-GCM:AES-256-GCM
+${OVPN_CIPHERS} AES-128-GCM:AES-256-GCM
 auth SHA256
 plugin $PLUGIN_PAM openvpn
 verify-client-cert none
@@ -1783,13 +1891,16 @@ arch_go() {
   esac
 }
 
+# fetch_binary URL DEST: only a file with the known checksum of its asset
+# (the URL's last part) is installed.
 fetch_binary() {
   local url="$1" dest="$2"
   local tmp; tmp=$(mktemp)
   if ! curl -fsSL "$url" -o "$tmp" 2>/dev/null && ! wget -qO "$tmp" "$url" 2>/dev/null; then
     rm -f "$tmp"; return 1
   fi
-  if [[ "$(head -c 4 "$tmp" | od -An -c | tr -d ' \n')" != "177ELF" ]]; then
+  if ! asset_ok "$tmp" "${url##*/}"; then
+    print_error "${url##*/}: the download does not match its known checksum; not installed."
     rm -f "$tmp"; return 1
   fi
   install -m 0755 "$tmp" "$dest"
@@ -1846,13 +1957,19 @@ slowdns_auto_install() {
   # Units written by older versions passed "-udp :53 -udp :5300"; dnstt-server
   # keeps only the last -udp, so it never listened on 53. Bind PORT only;
   # net-guard redirects PORT2 to it.
+  local unit_fixed=0
   if grep -qF -- '-udp :${PORT} -udp :${PORT2}' /etc/systemd/system/slowdns.service; then
     sed -i 's/ -udp :\${PORT2}//' /etc/systemd/system/slowdns.service
     systemctl daemon-reload
+    unit_fixed=1
   fi
 
+  # A re-run restarted it every time, cutting every SlowDNS customer: only
+  # when it is down or its unit just changed.
   systemctl enable slowdns >/dev/null 2>&1
-  systemctl restart slowdns >/dev/null 2>&1
+  if (( unit_fixed )) || ! systemctl is-active --quiet slowdns; then
+    systemctl restart slowdns >/dev/null 2>&1
+  fi
   sleep 1
   if systemctl is-active --quiet slowdns; then
     print_success "SlowDNS running on udp/53, with udp/5300 redirected to it (zone: ${zone})."
@@ -2028,6 +2145,15 @@ if /usr/local/sbin/net-guard install >/dev/null 2>&1; then
 else
   print_warn "net-guard could not load its rules: journalctl -u net-guard -n 20"
 fi
+
+# Anti-abuse: password guessers banned automatically, connection floods cut,
+# no spam out through port 25 (ip-ban explains each).
+/usr/local/sbin/ip-ban install >/dev/null 2>&1 || print_warn "ip-ban failed: no automatic IP bans."
+
+# A certificate that had to be issued --standalone renews through the
+# webroot from now on, if a dry run proves it works: renewals then never
+# stop HAProxy (and every customer with it).
+[[ -x /usr/local/sbin/cert-deploy ]] && /usr/local/sbin/cert-deploy --to-webroot >/dev/null 2>&1
 
 clear_screen
 echo ""

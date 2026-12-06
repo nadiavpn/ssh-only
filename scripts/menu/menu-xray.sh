@@ -221,10 +221,10 @@ do_details() {
 do_logins() {
   clear; ui_header "$(xr_label "$PROTO" | tr a-z A-Z) LOGINS (last 5 min)"
   if [[ ! -s "$XR_ACCESS_LOG" ]]; then warn "No Xray access log yet."; pause; return; fi
-  local cutoff
-  cutoff=$(date -d "@$(( $(date +%s) - 300 ))" '+%Y/%m/%d %H:%M:%S')
-  tail -n 50000 "$XR_ACCESS_LOG" | awk -v c="$cutoff" -v p="@${PROTO}" '
-    $3 == "from" && $5 == "accepted" && ($1 " " substr($2, 1, 8)) >= c {
+  local win cutoff upto
+  win=$(xr_log_window 300); cutoff="${win%|*}"; upto="${win#*|}"
+  tail -n 50000 "$XR_ACCESS_LOG" | awk -v c="$cutoff" -v t="$upto" -v p="@${PROTO}" '
+    $3 == "from" && $5 == "accepted" && ($1 " " substr($2, 1, 8)) >= c && ($1 " " substr($2, 1, 8)) <= t {
       ip = $4; sub(/^(tcp|udp):/, "", ip); sub(/:[0-9]+$/, "", ip); gsub(/[][]/, "", ip)
       em = ""; for (i = 6; i <= NF; i++) if ($i == "email:") em = $(i + 1)
       n = length(p)
@@ -311,6 +311,30 @@ set_reality_sni() {
   pause
 }
 
+# The bug host of the Onering links (lib/xray.sh). Links already handed out
+# keep theirs; only links shown from now on change.
+set_onering_bug() {
+  clear
+  ui_header "ONERING BUG HOST"
+  echo " Onering links (VMess, VLESS, Trojan; WS TLS 443) are for the Onering"
+  echo " build of v2rayNG. The app connects to the bug host and uses the SNI"
+  echo " onering:$(get_domain):<bug host>. The domain must be on Cloudflare"
+  echo " (proxied, orange cloud) with WebSockets enabled."
+  ui_rule
+  ui_kv "Now" "$(xr_onering_bug)"
+  local b
+  read -rp " New bug host (Enter = keep, - = default) : " b || exit 0
+  [[ -z "$b" ]] && return
+  if [[ "$b" == "-" ]]; then
+    rm -f "$XR_ONERING_FILE"; ok "Bug host: ${XR_ONERING_DEFAULT} (default)"; pause; return
+  fi
+  b="${b,,}"
+  xr_valid_host "$b" || { err "Not a host name: $b"; pause; return; }
+  ( umask 022; printf '%s\n' "$b" >"${XR_ONERING_FILE}.new" ) && mv -f "${XR_ONERING_FILE}.new" "$XR_ONERING_FILE" \
+    && ok "Bug host: ${b}" || err "Could not save it."
+  pause
+}
+
 settings_menu() {
   local opt c
   menu_depth_guard || exit 0
@@ -322,6 +346,7 @@ settings_menu() {
       ui_kv "REALITY"  "$(xr_reality_sni_list)"
       ui_kv "PublicKey" "$(xr_reality_get PUBLIC_KEY)"
       ui_kv "ShortId"  "$(xr_reality_get SHORT_ID)"
+      ui_kv "Onering"  "bug $(xr_onering_bug)"
     else
       ui_kv "Xray" "not installed" "$YELLOW"
     fi
@@ -330,6 +355,7 @@ settings_menu() {
     ui_opt 2 "Change REALITY SNI"
     ui_opt 3 "Status"
     ui_opt 4 "Restart Xray (drops Xray users)"
+    ui_opt 5 "Onering bug host"
     ui_rule
     ui_opt 0 "Back to Main Menu"
     ui_foot
@@ -341,6 +367,7 @@ settings_menu() {
       4) read -rp " Restart Xray now? (y/N): " c || exit 0
          [[ "$c" =~ ^[Yy]$ ]] && { systemctl restart xray && ok "Xray restarted." || err "Restart failed."; }
          pause ;;
+      5) set_onering_bug ;;
       0|x|X) menu; exit 0 ;;
       *) err "Invalid option."; sleep 1 ;;
     esac

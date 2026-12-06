@@ -27,6 +27,14 @@ if timedatectl set-timezone "$new_tz" 2>/dev/null; then
 
     systemctl daemon-reload 2>/dev/null
     systemctl restart autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer 2>/dev/null
+    # Xray reads the zone once, at start, and stamps its access log with it
+    # (Xray Limit IP compares those stamps). A unit without TZ=UTC (made
+    # before xray-setup set it) needs a restart to follow the change; its
+    # customers reconnect within seconds.
+    xpid=$(systemctl show -p MainPID --value xray 2>/dev/null)
+    if [[ "$xpid" =~ ^[1-9][0-9]*$ ]] && ! tr '\0' '\n' <"/proc/${xpid}/environ" 2>/dev/null | grep -q '^TZ='; then
+        systemctl restart xray 2>/dev/null && echo "Xray restarted to use the new time zone."
+    fi
 else
     echo -e "\e[31mFailed to set timezone. Please check the spelling (e.g., Asia/Jakarta).\e[0m"
 fi

@@ -77,9 +77,16 @@ reinstall_run() {
   info "Answer the prompts (domain, then 1=skip or 2=overwrite)."
   sleep 3
 
+  # A dropped SSH connection sends SIGHUP and killed the installer half way
+  # (services stopped, configs half written). It now ignores SIGHUP and goes
+  # on to the end; a copy of its output stays in a log to read afterwards.
+  if [[ -z "${TMUX:-}" && -z "${STY:-}" ]]; then
+    info "If the connection drops, the install still finishes: /var/log/ssh-only-reinstall.log"
+  fi
   # Run in a subshell so a failure inside the installer cannot kill this menu.
-  local rc=0
-  ( cd "$dir" && ./install.sh ) || rc=$?
+  local rc=0 log=/var/log/ssh-only-reinstall.log
+  : >"$log"; chmod 600 "$log"
+  ( cd "$dir" && trap '' HUP && ./install.sh > >(tee --output-error=warn -a "$log") 2>&1 ) || rc=$?
 
   # .commit names the revision whose scripts are installed. Write it only
   # when that is certain: the installer succeeded, the commit is known, and

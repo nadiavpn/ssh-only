@@ -72,6 +72,9 @@ cert() {
 
     if (( rc == 0 )); then
         /usr/local/sbin/cert-deploy
+        # Issued --standalone: renewals use the webroot once it is proven to
+        # work, so they do not stop HAProxy (no-op for a webroot certificate).
+        /usr/local/sbin/cert-deploy --to-webroot
     else
         err "certbot could not issue a certificate. The current one is still in use."
         tail -n 6 /var/log/ssh-only-certbot.log 2>/dev/null | sed 's/^/    /'

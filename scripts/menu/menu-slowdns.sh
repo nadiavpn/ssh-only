@@ -62,6 +62,10 @@ sd_download_bin() {
     err "Download failed: $url"
     rm -f "$tmp"; return 1
   fi
+  if ! asset_ok "$tmp" "$name"; then
+    err "${name}: the download does not match its known checksum; not installed."
+    rm -f "$tmp"; return 1
+  fi
   if [ "$(head -c 4 "$tmp" | od -An -c | tr -d ' \n')" != "177ELF" ]; then
     err "Downloaded file is not a Linux binary (bad mirror?)."
     rm -f "$tmp"; return 1
@@ -78,13 +82,15 @@ sd_download_client() {
   name="dnstt-client-linux-${arch}"
   url="${SD_RELEASE_BASE}/${name}"
   info "Downloading dnstt-client for user distribution..."
-  if curl -fsSL "$url" -o "${SD_DIR}/dnstt-client-${arch}" 2>/dev/null; then
-    chmod 0755 "${SD_DIR}/dnstt-client-${arch}"
-    ok "Client binary saved: ${SD_DIR}/dnstt-client-${arch}"
-  else
-    err "Client download failed."
-    return 1
+  local tmp; tmp=$(mktemp) || return 1
+  if ! curl -fsSL "$url" -o "$tmp" 2>/dev/null; then
+    rm -f "$tmp"; err "Client download failed."; return 1
   fi
+  if ! asset_ok "$tmp" "$name"; then
+    rm -f "$tmp"; err "${name}: the download does not match its known checksum; not saved."; return 1
+  fi
+  install -m 0755 "$tmp" "${SD_DIR}/dnstt-client-${arch}"; rm -f "$tmp"
+  ok "Client binary saved: ${SD_DIR}/dnstt-client-${arch}"
   return 0
 }
 

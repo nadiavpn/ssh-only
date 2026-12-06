@@ -59,6 +59,7 @@ diag() {
   check_unit openvpn-server@server-tcp-1194 "OpenVPN TCP"
   check_unit openvpn-server@server-udp-25000 "OpenVPN UDP"
   [[ -f /etc/systemd/system/nadia-ovpn-net.service ]] && check_unit nadia-ovpn-net "OpenVPN NAT"
+  [[ -f /etc/systemd/system/nadia-ipban.service ]] && check_unit nadia-ipban "Anti-Abuse"
   check_unit squid "Squid Proxy"
   ui_rule
 

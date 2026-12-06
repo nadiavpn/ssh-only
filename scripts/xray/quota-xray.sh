@@ -22,10 +22,10 @@ systemctl is-active --quiet "$XR_SERVICE" || exit 0
 
 locked=()
 run() {
-  local stats sql n rows p u q used
+  local stats sql n rows p u q used spool="${XR_STATE}/quota-pending.sql"
   # {"stat":[{"name":"user>>>EMAIL>>>traffic>>>uplink","value":N}, ...]};
   # a counter at 0 has no "value".
-  stats=$(xr_api statsquery -pattern 'user>>>' -reset 2>/dev/null) || return 0
+  stats=$(xr_api statsquery -pattern 'user>>>' -reset 2>/dev/null) || stats=""
   # The names are checked against [A-Za-z0-9_] before they reach the SQL.
   sql=$(jq -r --arg protos "vmess vless trojan shadowsocks" --arg q "'" '
     ($protos | split(" ")) as $ok |
@@ -38,14 +38,29 @@ run() {
     | select($m != null and ($ok | index($m.p)) != null)
     | "UPDATE accounts SET used_bytes = used_bytes + \(.v | floor)
          WHERE protocol=\($q)\($m.p)\($q) AND username=\($q)\($m.u)\($q) AND status!=\($q)deleted\($q);"
-  ' <<<"$stats") || return 0
-  [[ -n "$sql" ]] && db_exec "BEGIN; ${sql} COMMIT;"
+  ' <<<"$stats") || sql=""
+  # Xray has already reset its counters: traffic that could not be stored
+  # (database busy, disk full) is kept for the next run instead of lost, and
+  # goes in with that run's, in one transaction (all or nothing: never
+  # counted twice). The statements come from the jq above only.
+  [[ -s "$spool" ]] && sql="$(cat "$spool")"$'\n'"${sql}"
+  if [[ -n "${sql//[[:space:]]/}" ]]; then
+    if printf 'BEGIN;\n%s\nCOMMIT;\n' "$sql" \
+         | sqlite3 -bail -cmd ".timeout ${AS_SQLITE_TIMEOUT}" "$AS_DB" >/dev/null 2>&1; then
+      rm -f "$spool"
+    else
+      mkdir -p "$XR_STATE"; chmod 700 "$XR_STATE"
+      ( umask 077; printf '%s\n' "$sql" >"${spool}.tmp" && mv -f "${spool}.tmp" "$spool" )
+      echo "quota-xray: database update failed; the traffic is kept in ${spool} for the next run" >&2
+    fi
+  fi
 
   rows=$(db_query "SELECT protocol, username, quota_bytes, used_bytes FROM accounts
                    WHERE protocol IN (${XR_PROTOS_SQL}) AND status='active'
                      AND quota_bytes > 0 AND used_bytes >= quota_bytes;" $'\x1f') || return 1
   n=0
   while IFS=$'\x1f' read -r p u q used; do
+    [[ "$q" =~ ^[0-9]{1,18}$ ]] || continue
     [[ -n "$u" ]] || continue
     xr_proto_ok "$p" && valid_username "$u" || continue
     [[ "$(db_query "UPDATE accounts SET status='suspended', note='quota', updated_at=strftime('%s','now')
@@ -53,7 +68,7 @@ run() {
                       AND quota_bytes > 0 AND used_bytes >= quota_bytes;
                     SELECT changes();")" == "1" ]] || continue
     db_audit "quota_lock" "$p" "$u" "used=${used} quota=${q}"
-    locked+=("${p}|${u}|$(( q / XR_GB ))")
+    locked+=("${p}|${u}|$(( 10#$q / XR_GB ))")
     n=$((n+1))
   done <<<"$rows"
   (( n > 0 )) && _xr_sync
