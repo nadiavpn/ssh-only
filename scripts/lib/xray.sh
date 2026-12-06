@@ -241,8 +241,11 @@ xr_render() {
     {
       log: {loglevel: "warning", access: $alog, error: $elog},
       # Users are added and removed through this, so an account change does
-      # not restart Xray (which would drop every connected user).
-      api: {tag: "api", listen: $api, services: ["HandlerService"]},
+      # not restart Xray (which would drop every connected user). The
+      # traffic counters (StatsService) are read by quota-xray.
+      api: {tag: "api", listen: $api, services: ["HandlerService", "StatsService"]},
+      stats: {},
+      policy: {levels: {"0": {statsUserUplink: true, statsUserDownlink: true}}},
       inbounds: [
         {tag: "vmess-ws", listen: "127.0.0.1", port: $p_vmws, protocol: "vmess",
          settings: {clients: vmess_clients}, streamSettings: ws("/vmess")},
@@ -378,19 +381,28 @@ xr_api_apply() {
 }
 
 # ---- ACCOUNTS ----
-# xr_create_at PROTO USER SECRET LIMIT_IP EXPIRY_EPOCH [AUDIT_DETAIL]
+# Account notes (accounts.note) that keep an account 'suspended':
+#   iplimit-until:<epoch>  Limit IP lock; xp-xray lifts it at that time
+#   quota                  traffic quota used up (quota-xray); lifted by a
+#                          renewal, a higher quota or a usage reset
+#   locked                 locked by the operator (menu or API); lifted only
+#                          by an unlock
+XR_GB=1073741824
+
+# xr_create_at PROTO USER SECRET LIMIT_IP EXPIRY_EPOCH [AUDIT_DETAIL] [QUOTA_GB]
 xr_create_at() { acc_locked _xr_create_at "$@"; }
 _xr_create_at() {
-  local proto="$1" user="$2" secret="$3" limit_ip="$4" exp_epoch="$5" detail="${6:-}"
+  local proto="$1" user="$2" secret="$3" limit_ip="$4" exp_epoch="$5" detail="${6:-}" quota="${7:-0}"
   xr_proto_ok "$proto" || { err "unknown protocol" >&2; return 1; }
   valid_username "$user" || { err "invalid username" >&2; return 1; }
   xr_valid_secret "$proto" "$secret" || { err "invalid UUID/password" >&2; return 8; }
   [[ "$limit_ip" =~ ^[0-9]{1,6}$ ]] || { err "invalid IP limit" >&2; return 1; }
   [[ "$exp_epoch" =~ ^[0-9]{1,12}$ ]] || { err "invalid expiry" >&2; return 1; }
+  [[ "$quota" =~ ^[0-9]{1,6}$ ]] || { err "invalid quota (GB)" >&2; return 1; }
   if xr_user_taken "$proto" "$user"; then err "username '$user' already exists" >&2; return 9; fi
   if xr_secret_taken "$proto" "$secret"; then err "that UUID/password is already used" >&2; return 8; fi
   db_purge_deleted "$proto" "$user"
-  db_insert_account "$proto" "$user" "$secret" 0 "$(( 10#$limit_ip ))" "$exp_epoch" \
+  db_insert_account "$proto" "$user" "$secret" "$(( 10#$quota * XR_GB ))" "$(( 10#$limit_ip ))" "$exp_epoch" \
     || { err "database insert failed; account not created" >&2; return 1; }
   if ! xr_sync; then
     # Never tell the operator "created" for an account Xray does not have.
@@ -417,26 +429,133 @@ _xr_delete() {
   return 0
 }
 
-# Prints the new expiry (epoch). Renewing an expired or IP-locked account
-# makes it active again.
+# xr_renew PROTO USER DAYS [QUOTA_GB]
+# Prints the new expiry (epoch). A renewal starts a new period: the traffic
+# used is reset (and the quota set, when given), and an expired, IP-locked
+# or quota-locked account is active again. One locked by the operator stays
+# locked.
 xr_renew() { acc_locked _xr_renew "$@"; }
 _xr_renew() {
-  local proto="$1" user="$2" days="$3" cur now base new
+  local proto="$1" user="$2" days="$3" quota="${4:-}" cur now base new qsql=""
   xr_proto_ok "$proto" || return 1
   [[ "$days" =~ ^[0-9]{1,5}$ ]] || { err "invalid number of days" >&2; return 1; }
+  if [[ -n "$quota" ]]; then
+    [[ "$quota" =~ ^[0-9]{1,6}$ ]] || { err "invalid quota (GB)" >&2; return 1; }
+    qsql=", quota_bytes=$(( 10#$quota * XR_GB ))"
+  fi
   cur=$(db_get_field "$proto" "$user" "expired_at")
   [[ -z "$cur" ]] && { err "account not found" >&2; return 4; }
   [[ "$cur" =~ ^[0-9]{1,12}$ ]] || { err "stored expiry for '$user' is not a date" >&2; return 1; }
   now=$(date +%s)
   base=$(( 10#$cur )); (( base < now )) && base=$now
   new=$(( base + 10#$days * 86400 ))
+  db_exec "UPDATE accounts SET used_bytes=0${qsql},
+             note=CASE WHEN note='locked' THEN note ELSE '' END
+           WHERE protocol='$(sql_escape "$proto")' AND username='$(sql_escape "$user")'
+             AND status!='deleted';" \
+    || { err "database update failed" >&2; return 1; }
   db_set_expired "$proto" "$user" "$new" || { err "database update failed" >&2; return 1; }
-  db_exec "UPDATE accounts SET note='' WHERE protocol='$(sql_escape "$proto")'
-             AND username='$(sql_escape "$user")' AND note LIKE 'iplimit-until:%';"
   xr_sync >&2 || { err "the new expiry is saved, but Xray did not reload; run: xray-sync" >&2; }
-  db_audit "renew" "$proto" "$user" "+$((10#$days))d"
+  db_audit "renew" "$proto" "$user" "+$((10#$days))d${quota:+ quota=${quota}GB}"
   echo "$new"
   return 0
+}
+
+# One account's row as "status<US>note<US>expired_at"; empty if none.
+_xr_row() {
+  db_query "SELECT status, note, expired_at FROM accounts WHERE protocol='$(sql_escape "$1")'
+              AND username='$(sql_escape "$2")' AND status!='deleted';" $'\x1f'
+}
+
+# xr_lock PROTO USER: the account stops working until xr_unlock.
+xr_lock() { acc_locked _xr_lock "$@"; }
+_xr_lock() {
+  local proto="$1" user="$2" row st
+  xr_proto_ok "$proto" || return 1
+  row=$(_xr_row "$proto" "$user"); [[ -n "$row" ]] || { err "account not found" >&2; return 4; }
+  IFS=$'\x1f' read -r st _ _ <<<"$row"
+  [[ "$st" == "expired" ]] && { err "account has expired" >&2; return 1; }
+  db_exec "UPDATE accounts SET status='suspended', note='locked', updated_at=strftime('%s','now')
+           WHERE protocol='$(sql_escape "$proto")' AND username='$(sql_escape "$user")'
+             AND status IN ('active','suspended');" || return 1
+  xr_sync || { err "locked in the database, but Xray did not take it; run: xray-sync" >&2; return 1; }
+  db_audit "lock" "$proto" "$user" ""
+}
+
+# xr_unlock PROTO USER: lifts any lock (operator, Limit IP or quota; a
+# quota lock comes back at the next check unless the usage is reset).
+xr_unlock() { acc_locked _xr_unlock "$@"; }
+_xr_unlock() {
+  local proto="$1" user="$2" row st exp
+  xr_proto_ok "$proto" || return 1
+  row=$(_xr_row "$proto" "$user"); [[ -n "$row" ]] || { err "account not found" >&2; return 4; }
+  IFS=$'\x1f' read -r st _ exp <<<"$row"
+  if [[ "$st" == "expired" || ! "$exp" =~ ^[0-9]{1,12}$ ]] || (( 10#$exp <= $(date +%s) )); then
+    err "account has expired; renew it instead" >&2; return 1
+  fi
+  db_exec "UPDATE accounts SET status='active', note='', updated_at=strftime('%s','now')
+           WHERE protocol='$(sql_escape "$proto")' AND username='$(sql_escape "$user")'
+             AND status='suspended';" || return 1
+  xr_sync || { err "unlocked in the database, but Xray did not take it; run: xray-sync" >&2; return 1; }
+  db_audit "unlock" "$proto" "$user" ""
+}
+
+# xr_set_secret PROTO USER SECRET: a new UUID (VMess/VLESS) or password.
+xr_set_secret() { acc_locked _xr_set_secret "$@"; }
+_xr_set_secret() {
+  local proto="$1" user="$2" secret="$3" old
+  xr_proto_ok "$proto" || return 1
+  xr_valid_secret "$proto" "$secret" || { err "invalid UUID/password" >&2; return 8; }
+  old=$(db_get_field "$proto" "$user" "secret")
+  [[ -n "$old" ]] && db_account_exists "$proto" "$user" || { err "account not found" >&2; return 4; }
+  [[ "$old" == "$secret" ]] && return 0
+  xr_secret_taken "$proto" "$secret" && { err "that UUID/password is already used" >&2; return 8; }
+  db_exec "UPDATE accounts SET secret='$(sql_escape "$secret")', updated_at=strftime('%s','now')
+           WHERE protocol='$(sql_escape "$proto")' AND username='$(sql_escape "$user")'
+             AND status!='deleted';" || return 1
+  if ! xr_sync; then
+    db_exec "UPDATE accounts SET secret='$(sql_escape "$old")' WHERE protocol='$(sql_escape "$proto")'
+               AND username='$(sql_escape "$user")' AND status!='deleted';"
+    err "Xray did not accept the new config; nothing changed" >&2; return 1
+  fi
+  db_audit "modify" "$proto" "$user" "secret"
+}
+
+# xr_set_limitip PROTO USER|"*" N: "*" sets every account of PROTO.
+xr_set_limitip() {
+  local proto="$1" user="$2" n="$3" where
+  xr_proto_ok "$proto" || return 1
+  [[ "$n" =~ ^[0-9]{1,6}$ ]] || { err "invalid IP limit" >&2; return 1; }
+  where="protocol='$(sql_escape "$proto")' AND status!='deleted'"
+  if [[ "$user" != "*" ]]; then
+    db_account_exists "$proto" "$user" || { err "account not found" >&2; return 4; }
+    where+=" AND username='$(sql_escape "$user")'"
+  fi
+  db_exec "UPDATE accounts SET limit_ip=$(( 10#$n )), updated_at=strftime('%s','now') WHERE ${where};" || return 1
+  db_audit "limitip" "$proto" "$user" "ip=$(( 10#$n ))"
+}
+
+# xr_set_quota PROTO USER|"*" GB RESET(yes|no): 0 GB = unlimited. A quota
+# lock is lifted when the account is back under its quota.
+xr_set_quota() { acc_locked _xr_set_quota "$@"; }
+_xr_set_quota() {
+  local proto="$1" user="$2" gb="$3" reset="${4:-no}" where n
+  xr_proto_ok "$proto" || return 1
+  [[ "$gb" =~ ^[0-9]{1,6}$ ]] || { err "invalid quota (GB)" >&2; return 1; }
+  [[ "$reset" == yes || "$reset" == no ]] || { err "reset_bw must be yes or no" >&2; return 1; }
+  where="protocol='$(sql_escape "$proto")' AND status!='deleted'"
+  if [[ "$user" != "*" ]]; then
+    db_account_exists "$proto" "$user" || { err "account not found" >&2; return 4; }
+    where+=" AND username='$(sql_escape "$user")'"
+  fi
+  db_exec "UPDATE accounts SET quota_bytes=$(( 10#$gb * XR_GB ))$([[ "$reset" == yes ]] && echo ", used_bytes=0"),
+             updated_at=strftime('%s','now') WHERE ${where};" || return 1
+  n=$(db_query "UPDATE accounts SET status='active', note='', updated_at=strftime('%s','now')
+                WHERE ${where} AND status='suspended' AND note='quota'
+                  AND (quota_bytes=0 OR used_bytes < quota_bytes) AND expired_at > strftime('%s','now');
+                SELECT changes();")
+  [[ "$n" =~ ^[0-9]+$ ]] && (( n > 0 )) && { xr_sync || return 1; }
+  db_audit "quota" "$proto" "$user" "${gb}GB reset=${reset}"
 }
 
 # ---- SHARE LINKS ----

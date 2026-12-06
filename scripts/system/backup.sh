@@ -50,6 +50,11 @@ cp -f "$AS_BOTKEY" "$AS_CHATID" "$work/etc/" 2>/dev/null
 if [[ -s "${AS_ETC}/xray/reality.conf" ]]; then
   mkdir -p "$work/etc/xray"; cp -f "${AS_ETC}/xray/reality.conf" "$work/etc/xray/"
 fi
+# Website API token and allowed IPs: the website keeps working after a
+# restore on a new server.
+if [[ -s /etc/nadia-api/token ]]; then
+  mkdir -p "$work/etc/nadia-api"; cp -f /etc/nadia-api/token /etc/nadia-api/allow "$work/etc/nadia-api/" 2>/dev/null
+fi
 # /etc/passwd, shadow and group are deliberately left out: they carried
 # root's password hash to Telegram every hour, and restoring them broke
 # system users. restore rebuilds customer accounts from the database.

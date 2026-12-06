@@ -25,22 +25,39 @@ exp_disp() { date -d "@$1" +"%Y-%m-%d %H:%M:%S"; }
 ip_disp() { [[ "$1" == "0" ]] && echo "Unlimited" || echo "$1"; }
 
 list_rows() {
-  db_query "SELECT username, datetime(expired_at,'unixepoch','localtime'), limit_ip, status
+  db_query "SELECT username, datetime(expired_at,'unixepoch','localtime'), limit_ip,
+                   CASE WHEN status='suspended' AND note='locked' THEN 'locked'
+                        WHEN status='suspended' AND note='quota' THEN 'quota'
+                        WHEN status='suspended' AND note LIKE 'iplimit-until:%' THEN 'iplimit'
+                        ELSE status END,
+                   printf('%.1f/%s', used_bytes / 1073741824.0,
+                          CASE WHEN quota_bytes > 0 THEN quota_bytes / 1073741824 ELSE '-' END)
             FROM accounts WHERE protocol='${PROTO}' AND status!='deleted'
             ORDER BY username;"
 }
 
 print_table() {
-  local u e ip s n=0
-  printf " %-18s %-20s %-7s %-10s\n" "USERNAME" "EXPIRED" "LIMIT" "STATUS"
+  local u e ip s q n=0
+  printf " %-16s %-19s %-5s %-8s %s\n" "USERNAME" "EXPIRED" "LIMIT" "STATUS" "GB USED/QUOTA"
   ui_rule
-  while IFS='|' read -r u e ip s; do
+  while IFS='|' read -r u e ip s q; do
     [[ -z "$u" ]] && continue
-    printf " %-18s %-20s %-7s %-10s\n" "$u" "$e" "$ip" "$s"
+    printf " %-16s %-19s %-5s %-8s %s\n" "$u" "$e" "$ip" "$s" "$q"
     n=$((n + 1))
   done < <(list_rows)
   ui_rule
   echo " Total: ${n} account(s)"
+}
+
+ask_quota() {  # PROMPT [allow empty]
+  local q
+  while true; do
+    read -rp " $1 : " q || exit 0
+    [[ -z "$q" && -n "${2:-}" ]] && break
+    [[ "$q" =~ ^[0-9]{1,6}$ ]] && break
+    err "GB as a number (0 = unlimited)."
+  done
+  REPLY_QUOTA="$q"
 }
 
 ask_user() {
@@ -87,8 +104,10 @@ do_create() {
   ask_user; ask_secret
   while true; do read -rp " Limit IP (0 = unlimited) : " limit || exit 0; valid_number "$limit" && break; err "Number only."; done
   while true; do read -rp " Expired (days) : " days || exit 0; valid_days "$days" && break; err "Days must be 1-3650."; done
+  ask_quota "Quota GB (0 = unlimited)"
   exp=$(( $(date +%s) + 10#$days * 86400 ))
-  if ! xr_create_at "$PROTO" "$REPLY_USER" "$REPLY_SECRET" "$limit" "$exp" "ip=$((10#$limit)) days=$((10#$days))"; then
+  if ! xr_create_at "$PROTO" "$REPLY_USER" "$REPLY_SECRET" "$limit" "$exp" \
+         "ip=$((10#$limit)) days=$((10#$days)) quota=$((10#$REPLY_QUOTA))GB" "$REPLY_QUOTA"; then
     err "Account not created."; pause; return
   fi
   tg_send "$(xr_tg_text "$PROTO" "$REPLY_USER" "$REPLY_SECRET" "$(ip_disp "$((10#$limit))")" "$(exp_disp "$exp")" "$(xr_label "$PROTO" | tr a-z A-Z) ACCOUNT")"
@@ -140,12 +159,47 @@ do_renew() {
   pick_user || { pause; return; }
   local days new
   while true; do read -rp " Add days : " days || exit 0; valid_days "$days" && break; err "Days must be 1-3650."; done
-  if new=$(xr_renew "$PROTO" "$REPLY_USER" "$((10#$days))") && [[ "$new" =~ ^[0-9]+$ ]]; then
+  ask_quota "New quota GB (Enter = keep)" empty
+  echo " (Renewing resets the traffic used.)"
+  if new=$(xr_renew "$PROTO" "$REPLY_USER" "$((10#$days))" "$REPLY_QUOTA") && [[ "$new" =~ ^[0-9]+$ ]]; then
     tg_send "<b>[ $(xr_label "$PROTO") RENEWED ]</b>%0AUsername: <code>${REPLY_USER}</code>%0ANew expiry: <code>$(exp_disp "$new")</code>"
     ok "Renewed '${REPLY_USER}' until $(exp_disp "$new")."
   else
     err "Renew failed."
   fi
+  pause
+}
+
+do_lock() {
+  clear; ui_header "LOCK / UNLOCK $(xr_label "$PROTO" | tr a-z A-Z)"
+  print_table
+  pick_user || { pause; return; }
+  local st c
+  st=$(db_get_field "$PROTO" "$REPLY_USER" status)
+  if [[ "$st" == "suspended" ]]; then
+    read -rp " '${REPLY_USER}' is locked. Unlock it? (y/N): " c || exit 0
+    [[ "$c" =~ ^[Yy]$ ]] || return
+    xr_unlock "$PROTO" "$REPLY_USER" && ok "Unlocked." || err "Unlock failed."
+  else
+    read -rp " Lock '${REPLY_USER}' (it stops working until unlocked)? (y/N): " c || exit 0
+    [[ "$c" =~ ^[Yy]$ ]] || return
+    xr_lock "$PROTO" "$REPLY_USER" && ok "Locked." || err "Lock failed."
+  fi
+  pause
+}
+
+do_quota() {
+  clear; ui_header "QUOTA $(xr_label "$PROTO" | tr a-z A-Z)"
+  print_table
+  echo " Traffic is counted every minute; at the quota the account is"
+  echo " locked until the quota is raised, the usage reset or it is renewed."
+  ui_rule
+  pick_user || { pause; return; }
+  local r
+  ask_quota "Quota GB (0 = unlimited)"
+  read -rp " Reset the traffic used to 0? (y/N): " r || exit 0
+  [[ "$r" =~ ^[Yy]$ ]] && r=yes || r=no
+  xr_set_quota "$PROTO" "$REPLY_USER" "$REPLY_QUOTA" "$r" && ok "Quota set." || err "Failed."
   pause
 }
 
@@ -204,13 +258,15 @@ proto_menu() {
     ui_opt 5 "List Accounts"
     ui_opt 6 "Account Details / Links"
     ui_opt 7 "Check Login (live)"
+    ui_opt 8 "Lock / Unlock Account"
+    ui_opt 9 "Quota / Reset Usage"
     ui_rule
     ui_opt 0 "Back to Main Menu"
     ui_foot
     read -rp " Select option : " opt || exit 0
     case "$opt" in
       1) do_create ;; 2) do_trial ;; 3) do_delete ;; 4) do_renew ;;
-      5) do_list ;; 6) do_details ;; 7) do_logins ;;
+      5) do_list ;; 6) do_details ;; 7) do_logins ;; 8) do_lock ;; 9) do_quota ;;
       0|x|X) menu; exit 0 ;;
       *) err "Invalid option."; sleep 1 ;;
     esac

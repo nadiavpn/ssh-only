@@ -167,6 +167,23 @@ restore_data() {
       warn "Ignoring the backup's REALITY settings: not valid."
     fi
   fi
+  # Website API token and allowed IPs (api-setup), checked line by line.
+  if [[ -f "$work/etc/nadia-api/token" ]]; then
+    v=$(tr -d '[:space:]' <"$work/etc/nadia-api/token")
+    if [[ "$v" =~ ^[A-Za-z0-9_]{16,128}$ ]]; then
+      install -d -m 0750 /etc/nadia-api
+      ( umask 077; printf '%s\n' "$v" >/etc/nadia-api/token )
+      if [[ -f "$work/etc/nadia-api/allow" ]]; then
+        ( umask 027; grep -E '^[[:space:]]*(#.*)?$|^[0-9A-Fa-f:./]+$' "$work/etc/nadia-api/allow" \
+            >/etc/nadia-api/allow.new ) && mv -f /etc/nadia-api/allow.new /etc/nadia-api/allow
+      fi
+      # Installed: set the owners and the token hash, restart the API.
+      [[ -x /usr/local/sbin/api-setup ]] && /usr/local/sbin/api-setup refresh >/dev/null 2>&1
+      ok "Website API token and allowed IPs restored"
+    else
+      warn "Ignoring the backup's API token: wrong format."
+    fi
+  fi
   # Older backups also hold /etc/passwd, shadow and group. Copying those over
   # the live files removed system users created since (haproxy, polkitd, ...)
   # and reset root's password, so they are ignored. Customer accounts are

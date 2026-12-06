@@ -11,8 +11,10 @@ db_init
 now=$(date +%s)
 
 # Read the list first so no read transaction is open while rows are updated.
+# Locked accounts ('suspended') expire too: their Unix user goes away.
 mapfile -t due < <(db_query "SELECT username FROM accounts
-                             WHERE protocol='ssh' AND status='active' AND expired_at < ${now};")
+                             WHERE protocol='ssh' AND status IN ('active','suspended')
+                               AND expired_at < ${now};")
 
 expired=0
 for user in "${due[@]}"; do
@@ -23,9 +25,9 @@ for user in "${due[@]}"; do
   # user is about to disappear). A renewal that ran first has moved
   # expired_at forward, and then the claim changes nothing.
   acc_lock || continue
-  claimed=$(db_query "UPDATE accounts SET status='expired', updated_at=strftime('%s','now')
+  claimed=$(db_query "UPDATE accounts SET status='expired', note='', updated_at=strftime('%s','now')
                       WHERE protocol='ssh' AND username='$(sql_escape "$user")'
-                        AND status='active' AND expired_at < ${now};
+                        AND status IN ('active','suspended') AND expired_at < ${now};
                       SELECT changes();")
   if [[ "$claimed" != "1" ]]; then acc_unlock; continue; fi
   # Kick only this customer. Restarting Dropbear here dropped every WS/SSL

@@ -33,6 +33,20 @@ maxconn=$(awk '/^global/{g=1; next} /^[^[:space:]]/{g=0} g && $1=="maxconn"{prin
 XRAY_ON=0
 if xr_installed && xr_reality_valid; then XRAY_ON=1; fi
 
+# The HTTP API for websites (api-setup), on a Unix socket only HAProxy can
+# reach. Its paths start with /vps/.
+API_ON=0
+API_SOCK="${NADIA_API_SOCK:-/run/nadia-api.sock}"
+[[ -f "${NADIA_API_UNIT:-/etc/systemd/system/nadia-api.socket}" ]] && API_ON=1
+# Before the Xray rule: API paths contain "vmess", "vless" and so on.
+api_rules() {
+  (( API_ON )) || return 0
+  cat <<'EOF'
+    acl is_api req.payload(0,0) -m beg "GET /vps/" "HEAD /vps/" "POST /vps/" "PATCH /vps/" "PUT /vps/" "DELETE /vps/" "OPTIONS /vps/"
+    use_backend nadia_api if is_api
+EOF
+}
+
 # A request line ("METHOD path ...") at the start of the stream, or after a
 # dummy request sent first, whose path has one of the Xray words. Only the
 # path counts: not a Host header ("vmess.example.com"), not the host of an
@@ -76,6 +90,7 @@ frontend http_in
     # nginx serves the ACME webroot and the OpenVPN profile downloads.
     use_backend nginx_http if is_acme or is_web
 EOF
+  api_rules
   if (( XRAY_ON )); then
     cat <<EOF
     # VMess/VLESS/Trojan/Shadowsocks over WebSocket: see lib/xray.sh.
@@ -143,6 +158,7 @@ EOF
     use_backend ssh_direct if is_direct_ssh
     use_backend nginx_http if is_web
 EOF
+  api_rules
   if (( XRAY_ON )); then
     cat <<EOF
     acl is_xray req.payload(0,0) -m reg -i '${XR_REQ_RE}'
@@ -233,6 +249,21 @@ backend xr_trojan
 backend xr_ss
     mode http
     server xr_ss 127.0.0.1:${XR_PORT_SS_WS}
+
+EOF
+  fi
+  if (( API_ON )); then
+    cat <<EOF
+# HTTP API (api-setup). The TCP frontends hand the stream over as HTTP.
+# X-Nadia-Client carries the real client address (replacing any the client
+# sent): the API checks it against its allowlist. One request per
+# connection, so a second request never bypasses the frontend's routing.
+backend nadia_api
+    mode http
+    option httpclose
+    timeout server 180s
+    http-request set-header X-Nadia-Client %[src]
+    server api ${API_SOCK}
 
 EOF
   fi

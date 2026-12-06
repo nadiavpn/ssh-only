@@ -40,6 +40,7 @@ SERVICES=(
     haproxy nginx dropbear ssh-ws slowdns badvpn zivpn squid xray
     autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
     ssh-guard.timer
+    nadia-api.service nadia-api.socket nadia-api-exec.socket
     openvpn-server@server-tcp-1194
     openvpn-server@server-udp-25000
 )
@@ -54,6 +55,8 @@ rm -f /etc/systemd/system/slowdns.service
 rm -f /etc/systemd/system/badvpn.service
 rm -f /etc/systemd/system/zivpn.service
 rm -f /etc/systemd/system/xray.service
+rm -f /etc/systemd/system/nadia-api.socket /etc/systemd/system/nadia-api.service \
+      /etc/systemd/system/nadia-api-exec.socket /etc/systemd/system/nadia-api-exec@.service
 rm -f /etc/systemd/system/dropbear.service
 rm -f /etc/systemd/system/autoexpire.timer   /etc/systemd/system/autoexpire.service
 rm -f /etc/systemd/system/limit-ip-ssh.timer /etc/systemd/system/limit-ip-ssh.service
@@ -116,6 +119,9 @@ rm -f /usr/local/bin/xray
 rm -rf /usr/local/share/xray /usr/local/etc/xray /var/log/xray
 rm -f /etc/logrotate.d/xray
 getent passwd xray >/dev/null && userdel xray 2>/dev/null
+# Website API (api-setup): server, Swagger UI, token and allowed IPs.
+rm -rf /usr/local/lib/nadia-api /usr/local/share/nadia-api /etc/nadia-api
+getent passwd nadia-api >/dev/null && userdel nadia-api 2>/dev/null
 rm -f /var/log/ssh-ws.log
 rm -f /etc/rsyslog.d/00-ssh-only-secure.conf
 systemctl restart rsyslog 2>/dev/null
@@ -126,7 +132,8 @@ for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     add-ssh trial-ssh delete-ssh renew-ssh recovery-ssh cek-ssh config-ssh list-ssh limit-ip-ssh \
     add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall menu-udpcustom menu-banner menu-wildhttp menu-hardening diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall \
     cek-user cert-deploy expire-all net-guard zivpn-sync squid-rules \
-    haproxy-cfg menu-xray xray-setup xray-sync xp-xray limit-ip-xray; do
+    haproxy-cfg menu-xray xray-setup xray-sync xp-xray limit-ip-xray quota-xray \
+    api-setup api-exec menu-api; do
     rm -f "/usr/local/sbin/$cmd"
 done
 

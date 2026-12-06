@@ -10,4 +10,5 @@ xp-ssh
 # Each exits at once on a server without Xray.
 [[ -x /usr/local/sbin/xp-xray ]] && xp-xray
 [[ -x /usr/local/sbin/limit-ip-xray ]] && limit-ip-xray
+[[ -x /usr/local/sbin/quota-xray ]] && quota-xray
 exit 0

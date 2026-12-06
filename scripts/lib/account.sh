@@ -285,6 +285,98 @@ _acc_ssh_renew() {
   return 0
 }
 
+# acc_ssh_lock USER: the account stops working (SSH, OpenVPN, ZiVPN) until
+# acc_ssh_unlock; its sessions are dropped. Status 'suspended', note 'locked'.
+acc_ssh_lock() { acc_locked _acc_ssh_lock "$@"; }
+_acc_ssh_lock() {
+  local user="$1" st
+  valid_username "$user" || { err "invalid username" >&2; return 1; }
+  st=$(db_get_field "ssh" "$user" "status")
+  case "$st" in
+    active|suspended) ;;
+    expired) err "account has expired" >&2; return 1 ;;
+    *) err "account not found" >&2; return 4 ;;
+  esac
+  db_exec "UPDATE accounts SET status='suspended', note='locked', updated_at=strftime('%s','now')
+           WHERE protocol='ssh' AND username='$(sql_escape "$user")' AND status IN ('active','suspended');" \
+    || { err "database update failed" >&2; return 1; }
+  id "$user" &>/dev/null && usermod -L "$user" >/dev/null 2>&1
+  acc_ssh_kick "$user"
+  db_audit "lock" "ssh" "$user" ""
+  zivpn_sync >&2
+  return 0
+}
+
+# acc_ssh_unlock USER [NEW_PASSWORD]
+acc_ssh_unlock() { acc_locked _acc_ssh_unlock "$@"; }
+_acc_ssh_unlock() {
+  local user="$1" pass="${2:-}" st exp
+  valid_username "$user" || { err "invalid username" >&2; return 1; }
+  st=$(db_get_field "ssh" "$user" "status"); exp=$(db_get_field "ssh" "$user" "expired_at")
+  case "$st" in
+    active|suspended) ;;
+    expired) err "account has expired; renew it instead" >&2; return 1 ;;
+    *) err "account not found" >&2; return 4 ;;
+  esac
+  [[ "$exp" =~ ^[0-9]{1,12}$ ]] && (( 10#$exp > $(date +%s) )) \
+    || { err "account has expired; renew it instead" >&2; return 1; }
+  if [[ -n "$pass" ]]; then
+    _acc_ssh_set_password "$user" "$pass" || return $?
+  fi
+  if ! id "$user" &>/dev/null; then
+    # Gone (a restore rebuilds only active accounts): put it back.
+    local nologin
+    nologin=$(ensure_nologin_shell); [[ -z "$nologin" ]] && nologin=/usr/sbin/nologin
+    useradd -e "$(acc_shadow_date "$exp")" -M -N -s "$nologin" "$user" >&2 || { err "useradd failed" >&2; return 1; }
+    acc_set_password "$user" "$(db_get_field "ssh" "$user" "secret")" >&2 \
+      || { userdel --force "$user" >/dev/null 2>&1; err "chpasswd failed" >&2; return 1; }
+  fi
+  usermod -U "$user" >/dev/null 2>&1
+  db_exec "UPDATE accounts SET status='active', note='', updated_at=strftime('%s','now')
+           WHERE protocol='ssh' AND username='$(sql_escape "$user")' AND status='suspended';" \
+    || { err "database update failed" >&2; return 1; }
+  db_audit "unlock" "ssh" "$user" ""
+  zivpn_sync >&2
+  return 0
+}
+
+# acc_ssh_set_password USER PASSWORD (same rules as a new account)
+acc_ssh_set_password() { acc_locked _acc_ssh_set_password "$@"; }
+_acc_ssh_set_password() {
+  local user="$1" pass="$2" old
+  valid_username "$user" || { err "invalid username" >&2; return 1; }
+  valid_password "$pass" || { err "password must be ${PASSWORD_RULE}" >&2; return 8; }
+  db_account_exists "ssh" "$user" || { err "account not found" >&2; return 4; }
+  old=$(db_get_field "ssh" "$user" "secret")
+  [[ "$old" == "$pass" ]] && return 0
+  if acc_password_taken "$pass"; then
+    err "that password is already used by another account (ZiVPN logs in by password alone)" >&2; return 8
+  fi
+  if id "$user" &>/dev/null; then
+    acc_set_password "$user" "$pass" || { err "chpasswd failed" >&2; return 1; }
+    # chpasswd drops the "!" of a lock: keep a locked account locked.
+    [[ "$(db_get_field "ssh" "$user" "status")" == "suspended" ]] && usermod -L "$user" >/dev/null 2>&1
+  fi
+  db_exec "UPDATE accounts SET secret='$(sql_escape "$pass")', updated_at=strftime('%s','now')
+           WHERE protocol='ssh' AND username='$(sql_escape "$user")' AND status!='deleted';" \
+    || { err "database update failed" >&2; return 1; }
+  db_audit "modify" "ssh" "$user" "password"
+  zivpn_sync >&2
+  return 0
+}
+
+# acc_ssh_set_limitip USER|"*" N (limit-ip-ssh reads it from the database)
+acc_ssh_set_limitip() {
+  local user="$1" n="$2" where="protocol='ssh' AND status!='deleted'"
+  [[ "$n" =~ ^[0-9]{1,6}$ ]] || { err "invalid IP limit" >&2; return 1; }
+  if [[ "$user" != "*" ]]; then
+    db_account_exists "ssh" "$user" || { err "account not found" >&2; return 4; }
+    where+=" AND username='$(sql_escape "$user")'"
+  fi
+  db_exec "UPDATE accounts SET limit_ip=$(( 10#$n )), updated_at=strftime('%s','now') WHERE ${where};" || return 1
+  db_audit "limitip" "ssh" "$user" "ip=$(( 10#$n ))"
+}
+
 # ---- SLOWDNS HELPERS ----
 # Read the public key / NS zone written by the SlowDNS module (if installed).
 sd_pubkey()   { cat /etc/slowdns/server.pub 2>/dev/null; }

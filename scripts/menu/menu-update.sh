@@ -157,6 +157,9 @@ do_update() {
   # every connected WS/SSL/SlowDNS customer for a script update.
   [[ -x /usr/local/sbin/net-guard ]] && /usr/local/sbin/net-guard install >/dev/null 2>&1
   [[ -x /usr/local/sbin/cert-deploy && -d /etc/letsencrypt ]] && /usr/local/sbin/cert-deploy --hooks >/dev/null 2>&1
+  # The website API's server code lives inside api-setup: write the new one
+  # (nothing happens when the API is not installed).
+  [[ -x /usr/local/sbin/api-setup ]] && /usr/local/sbin/api-setup refresh >/dev/null 2>&1
   ok "Done."
   echo ""
   warn "Returning to the update menu to use the new version."

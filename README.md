@@ -211,11 +211,13 @@ Main menu:
 | 14 | Trojan |
 | 15 | Shadowsocks |
 | 16 | Xray Settings (install / repair, REALITY SNI, status) |
+| 17 | Website API (install, token, allowed IPs) |
 | 00 | Banner SSH (/etc/issue.net) |
 | 10 | Update Script (same as System -> 11) |
 
 Each Xray panel (12-15) has: create, trial (60m/2h/1d), delete, renew, list,
-details with share links, and live logins.
+details with share links, live logins, lock / unlock, and quota / usage
+reset.
 
 System menu (`5`):
 
@@ -373,8 +375,79 @@ minutes, then unlocked by `xp-xray`. Addresses come from `X-Forwarded-For`,
 set by HAProxy (a client's own header is dropped), and from the PROXY protocol
 on REALITY; SlowDNS traffic comes from 127.0.0.1 and is not counted.
 
+**Quota.** Xray counts each account's traffic (StatsService). `quota-xray`
+(every minute, from `expire-all`) adds it to the account and locks an account
+that has used up its quota (`kuota`, in GB; 0 = unlimited). Raising the quota,
+resetting the usage (panel option 9, or the API's `changelimbw` with
+`reset_bw: "yes"`) or renewing the account unlocks it; a renewal starts the
+count from 0. Traffic is not counted while Xray is down, and Xray loses the
+last minute's count when it restarts. A locked or expired account cannot open
+new connections; one already open runs until it closes. SSH has no quota:
+its traffic is not counted per account.
+
+**Account states.** `active`; `locked` (lock in the panel or the API, until
+unlocked; a renewal keeps it locked); `quota`; `iplimit` (15 minutes);
+`expired`.
+
 Customers cannot reach this server's local services through Xray: private and
 loopback addresses are blocked in Xray's routing.
+
+## Website API (`/vps/`)
+
+An HTTP API for selling accounts from your own website, with the same paths
+and fields as the Potato Tunneling API (`/vps/sshvpn`, `/vps/vmessall`,
+`/vps/checkconfigvless/{username}`, `/vps/renewtrojan/{username}/{expired}`,
+...), plus Shadowsocks (`/vps/shadowsocksall`, ...) and `/vps/info`.
+
+Install it from `menu` -> `17` -> `1`, then add your website server's IP
+(`17` -> `4`). Documentation with every endpoint (Swagger UI, try-it-out):
+`https://<domain>/vps/docs/index.html`.
+
+- **Base URL**: `https://<domain>/vps/` or `http://<domain>/vps/`, on every
+  HTTP and TLS port (80, 8080, 2082, 8880, 443, 447, 8443, 2083).
+- **Token**: header `Authorization: Bearer <token>`. The menu shows it and
+  makes a new one (the old one stops working at once).
+- **Allowed IPs**: calls from any other address get 403, before the token is
+  even checked. `0.0.0.0/0` allows everyone (then only the token protects the
+  API). Do not add `127.0.0.1` or this server's own IP: customers' SSH
+  tunnels come from those. 20 bad tokens from one address block it for 10
+  minutes.
+- **Call it from your server, not from the browser**: the token must stay
+  secret, and the browser's IP is not on the list.
+- **Answers**: `{"meta": {"code", "status", "message", "ip_address"}, "data": {...}}`;
+  `meta.code` is also the HTTP status (200, 400, 401, 403, 404, 409, 429, 5xx).
+- **Units**: `expired` = days (1-3650), `kuota` = GB, `limitip` = devices at
+  once (0 = unlimited for both), `timelimit` = `30m` / `2h` / `1d` (trials, up
+  to 7 days). Dates are in the server's time zone (`expired`, `time`) and as
+  Unix time (`expired_at`).
+
+```bash
+curl -X POST https://<domain>/vps/vlessall \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"username":"budi01","expired":30,"limitip":2,"kuota":100}'
+```
+
+With a self-signed certificate (before Let's Encrypt) use `http://`, or the
+website has to skip certificate checks.
+
+How it is built (`api-setup`):
+
+- HAProxy sends `/vps/` requests (before the Xray rule, since API paths
+  contain "vmess", "vless" ...) to `/run/nadia-api.sock`, a Unix socket only
+  HAProxy can open, and sets `X-Nadia-Client` to the real client address. One
+  request per connection.
+- `nadia-api.service`: a Python (standard library) HTTP server running as the
+  user `nadia-api`, without network access and with a read-only file system.
+  It checks the IP and the token (only its SHA-256 is readable,
+  `/etc/nadia-api/token.sha256`) and the input.
+- Each account change goes to `/run/nadia-api-exec.sock` (group `nadia-api`):
+  systemd starts `api-exec` as root for that one request. It checks every
+  value again and uses the same functions as the menu (account lock, rollback,
+  Xray API, ZiVPN sync). The audit log names the actor `api`.
+- `/etc/nadia-api/allow` and the token are read on every call: changes apply
+  without a restart. Both are in the backup.
+- Swagger UI 5.36.0 is downloaded at install and checked against its npm
+  hash; if that fails, the docs page loads it from jsDelivr with SRI hashes.
 
 ## Security hardening
 
@@ -467,7 +540,7 @@ Version differences are handled so the same config runs on all of them:
 - **sshd**: validates with `sshd -t` and keeps a known-good copy, so a
   difference between releases cannot lock you out
 
-## REST API (ssh-ws)
+## REST API (ssh-ws, closed)
 
 The ssh-ws engine opens a JSON REST API on port **8081** (`/api/status`,
 `/api/sessions`, `/api/users`, `/api/stats`, and `/api/account/*` and

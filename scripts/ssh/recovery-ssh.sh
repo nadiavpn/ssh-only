@@ -54,6 +54,8 @@ recover() {
   fi
   if id "$user" &>/dev/null; then
     chage -E "$exp_system" "$user" 2>/dev/null || { err "chage failed for '$user'."; return 1; }
+    # Recovering is the operator's decision: lift a lock (menu or API) too.
+    usermod -U "$user" >/dev/null 2>&1
   else
     nologin=$(ensure_nologin_shell); [[ -z "$nologin" ]] && nologin=/usr/sbin/nologin
     useradd -e "$exp_system" -M -N -s "$nologin" "$user" || { err "useradd failed."; return 1; }
@@ -62,6 +64,7 @@ recover() {
       userdel --force "$user" >/dev/null 2>&1; err "Could not set the password."; return 1
     fi
   fi
+  db_exec "UPDATE accounts SET note='' WHERE protocol='ssh' AND username='$(sql_escape "$user")';"
   if ! db_set_expired "ssh" "$user" "$new_epoch"; then
     err "Database update failed; account not recovered."
     # Do not leave behind a Unix user this run created for a row the

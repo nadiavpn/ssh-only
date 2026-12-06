@@ -179,6 +179,7 @@ ui_opt 5 "System Menu"
 ui_opt 6 "Backup / Restore"
 ui_opt 7 "Dropbear Manager"
 ui_opt 8 "Domain & Certificate"
+ui_opt 17 "Website API (token / allowed IPs)"
 ui_rule
 ui_label "SERVICES & UPDATES"
 ui_opt 9 "SlowDNS (SSH over DNS)"
@@ -215,6 +216,7 @@ case $mm in
 14) clear ; menu-xray trojan ;;
 15) clear ; menu-xray shadowsocks ;;
 16) clear ; menu-xray settings ;;
+17) clear ; menu-api ;;
 x|X) clear ; exit 0 ;;
 00) clear ; run_cc ; menu-banner ;;
 10) clear ; run_cc ; menu-update ;;

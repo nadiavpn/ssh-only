@@ -122,7 +122,8 @@ COMMIT;" >/dev/null 2>&1 || echo "db: could not extend the protocol list of ${AS
 }
 
 db_audit() {
-  local action="$1" proto="$2" user="$3" detail="$4" actor="${5:-$(whoami)}"
+  # AS_ACTOR names the caller in the log (the HTTP API sets "api").
+  local action="$1" proto="$2" user="$3" detail="$4" actor="${5:-${AS_ACTOR:-$(whoami)}}"
   db_exec "INSERT INTO audit_log(actor,action,protocol,username,detail)
            VALUES ('$(sql_escape "$actor")','$(sql_escape "$action")',
                    '$(sql_escape "$proto")','$(sql_escape "$user")',
@@ -179,10 +180,13 @@ db_set_status() {
              AND username='$(sql_escape "$user")';"
 }
 
+# A renewal makes the account active again, except one the operator locked
+# (note 'locked'): that stays suspended until it is unlocked.
 db_set_expired() {
   local proto="$1" user="$2" epoch="$3"
   [[ "$epoch" =~ ^[0-9]+$ ]] || return 1
-  db_exec "UPDATE accounts SET expired_at=${epoch}, status='active',
+  db_exec "UPDATE accounts SET expired_at=${epoch},
+             status=CASE WHEN note='locked' THEN 'suspended' ELSE 'active' END,
              updated_at=strftime('%s','now')
            WHERE protocol='$(sql_escape "$proto")'
              AND username='$(sql_escape "$user")';"
