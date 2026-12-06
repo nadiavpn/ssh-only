@@ -192,6 +192,11 @@ This is third-party software running as root. Install it only if you trust it.
 
 ## Menu map
 
+The main menu is a wide (landscape) screen on terminals of 78 columns or
+more: server facts in two columns, every service on two lines, the options in
+three columns. Narrower terminals (a phone held upright) get the one-column
+screen. The same keys work on both.
+
 Main menu:
 
 | Key | Panel |
