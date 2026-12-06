@@ -27,6 +27,32 @@
 #    that starts with "SSH-" (or sends nothing) goes to Dropbear as before;
 #    anything else goes to vless-raw, which falls back to trojan-raw and
 #    vmess-raw the same way.
+#  - HTTPUpgrade: the same ports, paths exactly /vmess-up, /vless-up,
+#    /trojan-up (a query is allowed, but not ?ed=: Xray's HTTPUpgrade early
+#    data loses bytes, tested with v26.11.9 alone), any Host. It cannot
+#    share the WebSocket paths: new cores send Sec-WebSocket-Key too, and
+#    old ones send none, which HAProxy's HTTP mode refuses. So the TCP
+#    frontends pick these request lines out and pass them on unparsed (PROXY
+#    protocol), and the path is not rewritten.
+#  - XHTTP: paths /vmess-xhttp, /vless-xhttp, /trojan-xhttp, on the same
+#    ports (HTTP/1.1 through xray_ws, HTTP/2 through xray_h2), not rewritten:
+#    the session ids follow the path.
+#  - gRPC: HTTP/2 only. TLS offers ALPN h2 first (apps with a browser
+#    fingerprint offer h2 and http/1.1, and gRPC needs h2), but only a
+#    stream that starts with the HTTP/2 preface goes to the xray_h2
+#    frontend, TLS or plain (h2c): an SSH or WS client that offers h2 and
+#    sends its usual payload is routed as before. xray_h2 routes gRPC by
+#    content-type: a service name that contains the word reaches
+#    vmess-grpc, vless-grpc or trojan-grpc. It also serves /vps/ (API) and
+#    /nadia/ (nginx) to browsers and website clients that speak HTTP/2.
+#  - TCP (raw) on the HAProxy ports, plain and TLS: a VLESS header (first
+#    byte 0) or a Trojan one (56 hex digits, CRLF) goes to vless-raw, which
+#    falls back to trojan-raw. VMess has no fixed bytes to tell it from SSH
+#    payloads: VMess TCP stays on REALITY and SlowDNS.
+#  - mKCP: public UDP ports of its own (XR_PORT_KCP_*). VLESS and Trojan
+#    use TLS there (apps refuse them without), with the panel's certificate.
+#    Left out (xr_kcp_ok) while another program or a UDP Custom range holds
+#    one of the ports, or there is no certificate: Xray would not start.
 # ========================================================
 [[ -n "${__AS_XRAY_LOADED:-}" ]] && return 0
 __AS_XRAY_LOADED=1
@@ -48,6 +74,7 @@ XR_BIN="/usr/local/bin/xray"
 XR_ASSETS="/usr/local/share/xray"
 XR_CONF_DIR="/usr/local/etc/xray"
 XR_CONF="${XR_CONF_DIR}/config.json"
+XR_FAILED="${XR_CONF_DIR}/.config.failed.json"   # the last config Xray would not run with
 XR_STATE="${AS_ETC}/xray"
 XR_REALITY="${XR_STATE}/reality.conf"
 XR_LOG_DIR="/var/log/xray"
@@ -77,6 +104,23 @@ XR_PORT_REALITY=10443
 XR_PORT_TLS_LOCAL=10444   # HAProxy's own TLS, behind the SNI split on 443
 XR_PORT_DNS_MUX=10022     # HAProxy, the SlowDNS forward target
 XR_PORT_WS_HTTP=10080     # HAProxy's HTTP-mode frontend for Xray WebSocket
+XR_PORT_H2=10082          # HAProxy's HTTP/2 frontend (gRPC, XHTTP over h2)
+XR_PORT_VMESS_HU=10011    # HTTPUpgrade
+XR_PORT_VLESS_HU=10012
+XR_PORT_TROJAN_HU=10013
+XR_PORT_VMESS_GRPC=10031
+XR_PORT_VLESS_GRPC=10032
+XR_PORT_TROJAN_GRPC=10033
+XR_PORT_VMESS_XHTTP=10041
+XR_PORT_VLESS_XHTTP=10042
+XR_PORT_TROJAN_XHTTP=10043
+# mKCP: public UDP, on every address.
+XR_PORT_KCP_VMESS=7101
+XR_PORT_KCP_VLESS=7102
+XR_PORT_KCP_TROJAN=7103
+# The panel's certificate, for the TLS that Xray serves itself (mKCP).
+XR_TLS_CRT="${XR_CONF_DIR}/tls.crt"
+XR_TLS_KEY="${XR_CONF_DIR}/tls.key"
 
 # SlowDNS clients reach the server through a local dnstt-client listener.
 XR_SLOWDNS_LOCAL="127.0.0.1:2222"
@@ -95,6 +139,43 @@ xr_ws_path() {
     vmess) echo "/vmess" ;; vless) echo "/vless" ;; trojan) echo "/trojan-ws" ;;
     shadowsocks) echo "/ss-ws" ;;
   esac
+}
+
+xr_hu_path() {
+  case "$1" in vmess) echo "/vmess-up" ;; vless) echo "/vless-up" ;; trojan) echo "/trojan-up" ;; esac
+}
+
+xr_grpc_service() {
+  case "$1" in vmess) echo "vmess-grpc" ;; vless) echo "vless-grpc" ;; trojan) echo "trojan-grpc" ;; esac
+}
+xr_xhttp_path() {
+  case "$1" in vmess) echo "/vmess-xhttp" ;; vless) echo "/vless-xhttp" ;; trojan) echo "/trojan-xhttp" ;; esac
+}
+# Whether mKCP can be served: its UDP ports free (or Xray's own), outside a
+# UDP Custom (ZiVPN) range and WireGuard's port, and the certificate copy in
+# place. A socket without a process (the kernel's WireGuard) counts as taken.
+xr_kcp_ok() {
+  local p socks l lo hi wgp
+  [[ -s "$XR_TLS_CRT" && -s "$XR_TLS_KEY" ]] || return 1
+  l=$(jq -r '.listen // empty' /etc/zivpn/config.json 2>/dev/null); l=${l#:}
+  wgp=$(sed -n 's/^PORT=\([0-9]\{1,5\}\)$/\1/p' "${AS_ETC}/wg.conf" 2>/dev/null)
+  for p in "$XR_PORT_KCP_VMESS" "$XR_PORT_KCP_VLESS" "$XR_PORT_KCP_TROJAN"; do
+    if [[ "$l" =~ ^([0-9]{1,5})(-([0-9]{1,5}))?$ ]]; then
+      lo=$((10#${BASH_REMATCH[1]})); hi=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+      (( lo <= p && p <= hi )) && return 1
+    fi
+    [[ "$wgp" == "$p" ]] && return 1
+    socks=$(ss -lunpH "sport = :${p}" 2>/dev/null)
+    [[ -z "$socks" ]] || ! grep -qv 'users:(("xray"' <<<"$socks" || return 1
+  done
+  return 0
+}
+
+# Whether the running config serves mKCP for PROTO (links follow it).
+xr_kcp_live() { jq -e --arg t "$1-kcp" 'any(.inbounds[]?; .tag == $t)' "$XR_CONF" >/dev/null 2>&1; }
+
+xr_kcp_port() {
+  case "$1" in vmess) echo "$XR_PORT_KCP_VMESS" ;; vless) echo "$XR_PORT_KCP_VLESS" ;; trojan) echo "$XR_PORT_KCP_TROJAN" ;; esac
 }
 
 # The word a custom path has to contain for each protocol.
@@ -217,6 +298,12 @@ xr_render() {
     --argjson p_trws "$XR_PORT_TROJAN_WS" --argjson p_ssws "$XR_PORT_SS_WS" \
     --argjson p_trraw "$XR_PORT_TROJAN_RAW" --argjson p_vmraw "$XR_PORT_VMESS_RAW" \
     --argjson p_vlraw "$XR_PORT_VLESS_RAW" --argjson p_real "$XR_PORT_REALITY" \
+    --argjson p_vmhu "$XR_PORT_VMESS_HU" --argjson p_vlhu "$XR_PORT_VLESS_HU" --argjson p_trhu "$XR_PORT_TROJAN_HU" \
+    --argjson p_vmgr "$XR_PORT_VMESS_GRPC" --argjson p_vlgr "$XR_PORT_VLESS_GRPC" --argjson p_trgr "$XR_PORT_TROJAN_GRPC" \
+    --argjson p_vmxh "$XR_PORT_VMESS_XHTTP" --argjson p_vlxh "$XR_PORT_VLESS_XHTTP" --argjson p_trxh "$XR_PORT_TROJAN_XHTTP" \
+    --argjson p_vmkcp "$XR_PORT_KCP_VMESS" --argjson p_vlkcp "$XR_PORT_KCP_VLESS" --argjson p_trkcp "$XR_PORT_KCP_TROJAN" \
+    --arg crt "$XR_TLS_CRT" --arg key "$XR_TLS_KEY" \
+    --argjson kcp_on "$(xr_kcp_ok && echo true || echo false)" \
     --arg target "127.0.0.1:${XR_PORT_TLS_LOCAL}" '
     # One client per email (ignoring case) and per secret: Xray refuses the
     # whole config over one duplicate, which would stall every later change.
@@ -235,6 +322,18 @@ xr_render() {
     def ws($path): {network: "ws", wsSettings: {path: $path},
                     sockopt: {trustedXForwardedFor: ["X-Forwarded-For"]}};
     def raw: {network: "raw", sockopt: {acceptProxyProtocol: true}};
+    def hu($path): {network: "httpupgrade", httpupgradeSettings: {path: $path},
+                    sockopt: {acceptProxyProtocol: true}};
+    def grpc($name): {network: "grpc", grpcSettings: {serviceName: $name},
+                      sockopt: {trustedXForwardedFor: ["X-Forwarded-For"]}};
+    def xhttp($path): {network: "xhttp", xhttpSettings: {path: $path, mode: "auto"},
+                       sockopt: {trustedXForwardedFor: ["X-Forwarded-For"]}};
+    # mKCP is UDP on a public port: no HAProxy in front. ocspStapling also
+    # makes Xray read the certificate files again every hour (renewals).
+    def kcp($tls): {network: "kcp", kcpSettings: {}}
+      + (if $tls then {security: "tls", tlsSettings: {
+           certificates: [{certificateFile: $crt, keyFile: $key, ocspStapling: 3600}]}}
+         else {} end);
     def vmess_clients: [users("vmess")[] | {id: .s, email: em}];
     def vless_clients: [users("vless")[] | {id: .s, email: em}];
     def trojan_clients: [users("trojan")[] | {password: .s, email: em}];
@@ -246,7 +345,7 @@ xr_render() {
       api: {tag: "api", listen: $api, services: ["HandlerService", "StatsService"]},
       stats: {},
       policy: {levels: {"0": {statsUserUplink: true, statsUserDownlink: true}}},
-      inbounds: [
+      inbounds: ([
         {tag: "vmess-ws", listen: "127.0.0.1", port: $p_vmws, protocol: "vmess",
          settings: {clients: vmess_clients}, streamSettings: ws("/vmess")},
         {tag: "vless-ws", listen: "127.0.0.1", port: $p_vlws, protocol: "vless",
@@ -274,8 +373,33 @@ xr_render() {
         {tag: "vless-raw", listen: "127.0.0.1", port: $p_vlraw, protocol: "vless",
          settings: {decryption: "none", clients: vless_clients,
                     fallbacks: [{dest: $p_trraw, xver: 1}]},
-         streamSettings: raw}
-      ],
+         streamSettings: raw},
+        {tag: "vmess-hu", listen: "127.0.0.1", port: $p_vmhu, protocol: "vmess",
+         settings: {clients: vmess_clients}, streamSettings: hu("/vmess-up")},
+        {tag: "vless-hu", listen: "127.0.0.1", port: $p_vlhu, protocol: "vless",
+         settings: {decryption: "none", clients: vless_clients}, streamSettings: hu("/vless-up")},
+        {tag: "trojan-hu", listen: "127.0.0.1", port: $p_trhu, protocol: "trojan",
+         settings: {clients: trojan_clients}, streamSettings: hu("/trojan-up")},
+        {tag: "vmess-grpc", listen: "127.0.0.1", port: $p_vmgr, protocol: "vmess",
+         settings: {clients: vmess_clients}, streamSettings: grpc("vmess-grpc")},
+        {tag: "vless-grpc", listen: "127.0.0.1", port: $p_vlgr, protocol: "vless",
+         settings: {decryption: "none", clients: vless_clients}, streamSettings: grpc("vless-grpc")},
+        {tag: "trojan-grpc", listen: "127.0.0.1", port: $p_trgr, protocol: "trojan",
+         settings: {clients: trojan_clients}, streamSettings: grpc("trojan-grpc")},
+        {tag: "vmess-xhttp", listen: "127.0.0.1", port: $p_vmxh, protocol: "vmess",
+         settings: {clients: vmess_clients}, streamSettings: xhttp("/vmess-xhttp")},
+        {tag: "vless-xhttp", listen: "127.0.0.1", port: $p_vlxh, protocol: "vless",
+         settings: {decryption: "none", clients: vless_clients}, streamSettings: xhttp("/vless-xhttp")},
+        {tag: "trojan-xhttp", listen: "127.0.0.1", port: $p_trxh, protocol: "trojan",
+         settings: {clients: trojan_clients}, streamSettings: xhttp("/trojan-xhttp")}
+      ] + if $kcp_on then [
+        {tag: "vmess-kcp", listen: "0.0.0.0", port: $p_vmkcp, protocol: "vmess",
+         settings: {clients: vmess_clients}, streamSettings: kcp(false)},
+        {tag: "vless-kcp", listen: "0.0.0.0", port: $p_vlkcp, protocol: "vless",
+         settings: {decryption: "none", clients: vless_clients}, streamSettings: kcp(true)},
+        {tag: "trojan-kcp", listen: "0.0.0.0", port: $p_trkcp, protocol: "trojan",
+         settings: {clients: trojan_clients}, streamSettings: kcp(true)}
+      ] else [] end),
       outbounds: [{tag: "direct", protocol: "freedom"}, {tag: "block", protocol: "blackhole"}],
       # Customers must not reach the local services of this server (the
       # ssh-ws API, nginx on 81, ...) through Xray: private and loopback
@@ -308,12 +432,15 @@ _xr_sync() {
   fi
   xr_reality_valid || { echo "xr_sync: ${XR_REALITY} is missing or invalid" >&2; return 1; }
   mkdir -p "$XR_CONF_DIR"
+  xr_tls_files || echo "xr_sync: no certificate in ${AS_ETC} (xray.crt, xray.key); mKCP left out" >&2
   # Xray picks the config format from the file extension.
   tmp=$(mktemp --suffix=.json "${XR_CONF_DIR}/.config.XXXXXX") || return 1
   if ! xr_render "$rows" >"$tmp" || [[ ! -s "$tmp" ]]; then
     rm -f "$tmp"; echo "xr_sync: could not build the config" >&2; return 1
   fi
   if [[ -f "$XR_CONF" ]] && cmp -s "$tmp" "$XR_CONF"; then rm -f "$tmp"; return 0; fi
+  # The very config Xray could not run with last time (see below): not again.
+  if [[ -f "$XR_FAILED" ]] && cmp -s "$tmp" "$XR_FAILED"; then rm -f "$tmp"; return 1; fi
   if ! XRAY_LOCATION_ASSET="$XR_ASSETS" "$XR_BIN" run -test -config "$tmp" >/dev/null 2>&1; then
     rm -f "$tmp"; echo "xr_sync: Xray rejected the new config; the old one is kept" >&2; return 1
   fi
@@ -328,9 +455,41 @@ _xr_sync() {
   if systemctl is-active --quiet "$XR_SERVICE"; then
     if [[ -z "$old" ]] || ! xr_api_apply "$old" "$XR_CONF"; then
       systemctl try-restart "$XR_SERVICE" >/dev/null 2>&1
+      # "xray run -test" binds no port: a port taken since (or a kernel
+      # without IPv6) only shows now, and Xray then exits. Put the previous
+      # config back so every customer is not left without Xray, and keep the
+      # failed one aside so the minute job does not try it again.
+      sleep 2
+      if [[ -n "$old" ]] && ! systemctl is-active --quiet "$XR_SERVICE"; then
+        cp -f "$XR_CONF" "$XR_FAILED"
+        cp -f "$old" "$XR_CONF"; chown root:xray "$XR_CONF" 2>/dev/null; chmod 640 "$XR_CONF"
+        systemctl restart "$XR_SERVICE" >/dev/null 2>&1
+        rm -f "$old"
+        echo "xr_sync: Xray did not start with the new config; the previous one is back (failed one: ${XR_FAILED}; journalctl -u ${XR_SERVICE})" >&2
+        return 1
+      fi
     fi
   fi
+  rm -f "$XR_FAILED"
   [[ -n "$old" ]] && rm -f "$old"
+  return 0
+}
+
+# The panel's certificate (the one HAProxy serves too) for the TLS Xray
+# serves itself, mKCP: a copy the xray user can read. Copied again only
+# when it changed; the running Xray reads it again within the hour
+# (ocspStapling), so a renewal needs no restart.
+xr_tls_files() {
+  local crt="${AS_ETC}/xray.crt" key="${AS_ETC}/xray.key"
+  [[ -s "$crt" && -s "$key" ]] || return 1
+  if ! cmp -s "$crt" "$XR_TLS_CRT"; then
+    install -m 0644 "$crt" "${XR_TLS_CRT}.new" && mv -f "${XR_TLS_CRT}.new" "$XR_TLS_CRT" || return 1
+  fi
+  if ! cmp -s "$key" "$XR_TLS_KEY"; then
+    install -m 0640 -g xray "$key" "${XR_TLS_KEY}.new" 2>/dev/null \
+      || install -m 0600 "$key" "${XR_TLS_KEY}.new" || return 1
+    mv -f "${XR_TLS_KEY}.new" "$XR_TLS_KEY"
+  fi
   return 0
 }
 
@@ -602,11 +761,15 @@ xr_tls_check() {
   fi
 }
 
-# Prints "LABEL|LINK" lines for one account.
+# Prints "LABEL|LINK" lines for one account. The label before " (" names
+# the transport; the API maps it to its link fields (api-exec xr_json).
 xr_links() {
   local proto="$1" user="$2" secret="$3"
-  local d pub sid rsni path ep tlsq tlsj
+  local d pub sid rsni path ep hp ehp tlsq tlsj gs xp exp kp
   d=$(get_domain); path=$(xr_ws_path "$proto"); ep=$(xr_urlenc "$path")
+  hp=$(xr_hu_path "$proto"); ehp=$(xr_urlenc "$hp")
+  gs=$(xr_grpc_service "$proto"); xp=$(xr_xhttp_path "$proto"); exp=$(xr_urlenc "$xp")
+  kp=$(xr_kcp_port "$proto")
   # The same check as a query string and as JSON (VMess links).
   tlsq=$(xr_tls_check "$d" | while IFS='=' read -r k v; do printf '%s=%s&' "$k" "$(xr_urlenc "$v")"; done)
   tlsq="${tlsq%&}"
@@ -614,24 +777,46 @@ xr_links() {
   pub=$(xr_reality_get PUBLIC_KEY); sid=$(xr_reality_get SHORT_ID); rsni=$(xr_reality_sni_first)
   case "$proto" in
     vmess)
+      hj() { jq -c --argjson a "$1" '. + $a' <<<"$tlsj"; }
       echo "WS TLS (443)|$(xr_vmess_link "${user}-tls" "$secret" 443 ws "$path" tls "$d" "$tlsj" "$d")"
       echo "WS (80)|$(xr_vmess_link "${user}-ws" "$secret" 80 ws "$path" "" "" '{}' "$d")"
+      echo "HTTPUpgrade TLS (443)|$(xr_vmess_link "${user}-hu-tls" "$secret" 443 httpupgrade "$hp" tls "$d" "$tlsj" "$d")"
+      echo "HTTPUpgrade (80)|$(xr_vmess_link "${user}-hu" "$secret" 80 httpupgrade "$hp" "" "" '{}' "$d")"
+      echo "gRPC TLS (443)|$(xr_vmess_link "${user}-grpc" "$secret" 443 grpc "$gs" tls "$d" "$(hj '{"type":"gun","alpn":"h2"}')")"
+      echo "gRPC (80)|$(xr_vmess_link "${user}-grpc-80" "$secret" 80 grpc "$gs" "" "" '{"type":"gun"}')"
+      echo "XHTTP TLS (443)|$(xr_vmess_link "${user}-xhttp" "$secret" 443 xhttp "$xp" tls "$d" "$(hj '{"type":"auto"}')" "$d")"
+      echo "XHTTP (80)|$(xr_vmess_link "${user}-xhttp-80" "$secret" 80 xhttp "$xp" "" "" '{"type":"auto"}' "$d")"
+      xr_kcp_live vmess && echo "KCP (udp ${kp})|$(xr_vmess_link "${user}-kcp" "$secret" "$kp" kcp "" "" "" '{"type":"none"}')"
       echo "REALITY (443)|$(xr_vmess_link "${user}-reality" "$secret" 443 tcp "" reality "$rsni" \
             "$(jq -cn --arg pbk "$pub" --arg sid "$sid" '{fp: "chrome", pbk: $pbk, sid: $sid}')")"
       echo "SlowDNS|$(xr_vmess_link "${user}-slowdns" "$secret" "${XR_SLOWDNS_LOCAL##*:}" tcp "" "" "" \
             "$(jq -cn --arg add "${XR_SLOWDNS_LOCAL%:*}" '{add: $add}')")"
       ;;
-    vless)
-      echo "WS TLS (443)|vless://${secret}@${d}:443?encryption=none&security=tls&sni=${d}&${tlsq}&type=ws&host=${d}&path=${ep}#${user}-tls"
-      echo "WS (80, old apps)|vless://${secret}@${d}:80?encryption=none&security=none&type=ws&host=${d}&path=${ep}#${user}-ws"
-      echo "REALITY (443)|vless://${secret}@${d}:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${rsni}&fp=chrome&pbk=${pub}&sid=${sid}&type=tcp#${user}-reality"
-      echo "SlowDNS|vless://${secret}@${XR_SLOWDNS_LOCAL}?encryption=none&security=none&type=tcp#${user}-slowdns"
-      ;;
-    trojan)
-      echo "WS TLS (443)|trojan://${secret}@${d}:443?security=tls&sni=${d}&${tlsq}&type=ws&host=${d}&path=${ep}#${user}-tls"
-      echo "WS (80, old apps)|trojan://${secret}@${d}:80?security=none&type=ws&host=${d}&path=${ep}#${user}-ws"
-      echo "REALITY (443)|trojan://${secret}@${d}:443?security=reality&sni=${rsni}&fp=chrome&pbk=${pub}&sid=${sid}&type=tcp#${user}-reality"
-      echo "SlowDNS|trojan://${secret}@${XR_SLOWDNS_LOCAL}?security=none&type=tcp#${user}-slowdns"
+    vless|trojan)
+      # VLESS and Trojan differ only in the scheme and VLESS's encryption.
+      local base enc=""
+      if [[ "$proto" == vless ]]; then base="vless://${secret}@${d}"; enc="encryption=none&"
+      else base="trojan://${secret}@${d}"; fi
+      local tls="security=tls&sni=${d}&${tlsq}"
+      echo "WS TLS (443)|${base}:443?${enc}${tls}&type=ws&host=${d}&path=${ep}#${user}-tls"
+      echo "WS (80, old apps)|${base}:80?${enc}security=none&type=ws&host=${d}&path=${ep}#${user}-ws"
+      echo "HTTPUpgrade TLS (443)|${base}:443?${enc}${tls}&type=httpupgrade&host=${d}&path=${ehp}#${user}-hu-tls"
+      echo "HTTPUpgrade (80, old apps)|${base}:80?${enc}security=none&type=httpupgrade&host=${d}&path=${ehp}#${user}-hu"
+      echo "gRPC TLS (443)|${base}:443?${enc}${tls}&alpn=h2&type=grpc&serviceName=${gs}&mode=gun#${user}-grpc"
+      echo "gRPC (80, old apps)|${base}:80?${enc}security=none&type=grpc&serviceName=${gs}&mode=gun#${user}-grpc-80"
+      echo "XHTTP TLS (443)|${base}:443?${enc}${tls}&type=xhttp&host=${d}&path=${exp}&mode=auto#${user}-xhttp"
+      echo "XHTTP (80, old apps)|${base}:80?${enc}security=none&type=xhttp&host=${d}&path=${exp}&mode=auto#${user}-xhttp-80"
+      echo "TCP TLS (443)|${base}:443?${enc}${tls}&type=tcp#${user}-tcp-tls"
+      echo "TCP (80, old apps)|${base}:80?${enc}security=none&type=tcp#${user}-tcp"
+      xr_kcp_live "$proto" && echo "KCP TLS (udp ${kp})|${base}:${kp}?${enc}${tls}&type=kcp&headerType=none#${user}-kcp"
+      if [[ "$proto" == vless ]]; then
+        echo "REALITY (443)|${base}:443?${enc}flow=xtls-rprx-vision&security=reality&sni=${rsni}&fp=chrome&pbk=${pub}&sid=${sid}&type=tcp#${user}-reality"
+        echo "REALITY udp443 (443)|${base}:443?${enc}flow=xtls-rprx-vision-udp443&security=reality&sni=${rsni}&fp=chrome&pbk=${pub}&sid=${sid}&type=tcp#${user}-reality-udp443"
+        echo "SlowDNS|vless://${secret}@${XR_SLOWDNS_LOCAL}?encryption=none&security=none&type=tcp#${user}-slowdns"
+      else
+        echo "REALITY (443)|${base}:443?security=reality&sni=${rsni}&fp=chrome&pbk=${pub}&sid=${sid}&type=tcp#${user}-reality"
+        echo "SlowDNS|trojan://${secret}@${XR_SLOWDNS_LOCAL}?security=none&type=tcp#${user}-slowdns"
+      fi
       ;;
     shadowsocks)
       local ui; ui=$(xr_b64url "${XR_SS_METHOD}:${secret}")
@@ -664,6 +849,13 @@ xr_print_cli() {
   ui_kv "Path"      "$(xr_ws_path "$proto")"
   ui_kv "Custom"    "any path containing \"${word}\""
   ui_kv "Host/SNI"  "any (bug host)"
+  if [[ "$proto" != "shadowsocks" ]]; then
+    ui_kv "HTTPUpgrade" "same ports, path exactly $(xr_hu_path "$proto")"
+    ui_kv "gRPC"      "$(xr_grpc_service "$proto") (443 TLS, 80)"
+    ui_kv "XHTTP"     "$(xr_xhttp_path "$proto") (443 TLS, 80)"
+    [[ "$proto" != vmess ]] && ui_kv "TCP"  "443 TLS, 80 (no path)"
+    xr_kcp_live "$proto" && ui_kv "KCP" "udp $(xr_kcp_port "$proto")$([[ "$proto" != vmess ]] && echo ' (TLS)')"
+  fi
   # The links carry SNI = the domain, plus what lets a bug-host SNI pass the
   # certificate check (xr_tls_check).
   if xr_tls_check "$d" | grep -q '^vcn='; then
@@ -677,7 +869,7 @@ xr_print_cli() {
     ui_kv "SNI"       "$(xr_reality_sni_list)"
     ui_kv "PublicKey" "$(xr_reality_get PUBLIC_KEY)"
     ui_kv "ShortId"   "$(xr_reality_get SHORT_ID)"
-    [[ "$proto" == "vless" ]] && ui_kv "Flow" "xtls-rprx-vision"
+    [[ "$proto" == "vless" ]] && ui_kv "Flow" "xtls-rprx-vision (or xtls-rprx-vision-udp443)"
     [[ "$proto" == "vmess" ]] && ui_kv "Note" "VMess+REALITY needs an Xray-core app"
     local npk; npk=$(sd_pubkey)
     if [[ -n "$npk" ]]; then

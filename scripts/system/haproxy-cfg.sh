@@ -54,6 +54,29 @@ EOF
 # and not the query string. Those stay with the SSH WS engine.
 XR_REQ_RE='(^|\n)[a-z]+ ([a-z][a-z0-9+.-]*://[^/ \r\n]*)?/[^ ?#\r\n]*(vmess|vless|trojan|ss-ws|shadowsocks)'
 
+# Xray streams the WebSocket rule does not take (see lib/xray.sh). Each
+# test needs bytes no SSH payload starts with:
+#  - the HTTP/2 preface (gRPC, XHTTP; TLS with ALPN h2, or h2c);
+#  - HTTPUpgrade: a GET to its exact paths (lib/xray.sh), passed on
+#    unparsed;
+#  - a 0 byte (VLESS) or 56 hex digits and CRLF (Trojan) over plain TCP: a
+#    request line always has a space.
+xray_stream_rules() {
+  cat <<'EOF'
+    acl is_xr_h2 req.payload(0,14) -m str "PRI * HTTP/2.0"
+    use_backend xray_h2 if is_xr_h2
+    acl hu_vmess  req.payload(0,0) -m reg -i '^GET /vmess-up(\?[^ \r\n]*)? HTTP/1\.1\r\n'
+    acl hu_vless  req.payload(0,0) -m reg -i '^GET /vless-up(\?[^ \r\n]*)? HTTP/1\.1\r\n'
+    acl hu_trojan req.payload(0,0) -m reg -i '^GET /trojan-up(\?[^ \r\n]*)? HTTP/1\.1\r\n'
+    use_backend xr_hu_vmess  if hu_vmess
+    use_backend xr_hu_vless  if hu_vless
+    use_backend xr_hu_trojan if hu_trojan
+    acl is_xr_raw req.payload(0,1) -m bin 00
+    acl is_xr_raw req.payload(0,58) -m reg '^[0-9a-f]{56}\r\n'
+    use_backend xray_raw if is_xr_raw
+EOF
+}
+
 render() {
   cat <<EOF
 # Written by haproxy-cfg (Nadia VPN SSH Only). Edit the script, not this file:
@@ -65,6 +88,9 @@ global
     group haproxy
     daemon
     tune.ssl.default-dh-param 2048
+    # HTTP/2 (gRPC, XHTTP): a 1 MB receive window per stream instead of 64 KB.
+    # Upload speed is window / round trip: at 100 ms, 4.6 Mbit/s became 28.
+    tune.h2.fe.initial-window-size 1048576
 
 defaults
     log global
@@ -93,7 +119,11 @@ EOF
   api_rules
   if (( XRAY_ON )); then
     cat <<EOF
-    # VMess/VLESS/Trojan/Shadowsocks over WebSocket: see lib/xray.sh.
+EOF
+    xray_stream_rules
+    cat <<EOF
+    # VMess/VLESS/Trojan/Shadowsocks over WebSocket, and XHTTP: see
+    # lib/xray.sh.
     acl is_xray req.payload(0,0) -m reg -i '${XR_REQ_RE}'
     use_backend xray_ws if is_xray
 EOF
@@ -131,17 +161,23 @@ frontend tls_in
 EOF
   if (( XRAY_ON )); then
     cat <<EOF
-    bind 127.0.0.1:${XR_PORT_TLS_LOCAL} accept-proxy ssl crt ${PEM} alpn http/1.1
+    # ALPN h2 first: gRPC and XHTTP apps (browser fingerprints offer both)
+    # need it. Routing goes by the bytes the client sends, not by ALPN, so a
+    # client that offers h2 and sends its usual payload is not affected.
+    bind 127.0.0.1:${XR_PORT_TLS_LOCAL} accept-proxy ssl crt ${PEM} alpn h2,http/1.1
+    bind *:447  ssl crt ${PEM} alpn h2,http/1.1
+    bind *:8443 ssl crt ${PEM} alpn h2,http/1.1
+    bind *:2083 ssl crt ${PEM} alpn h2,http/1.1
 EOF
   else
     cat <<EOF
     bind *:443  ssl crt ${PEM} alpn http/1.1
-EOF
-  fi
-  cat <<EOF
     bind *:447  ssl crt ${PEM}
     bind *:8443 ssl crt ${PEM}
     bind *:2083 ssl crt ${PEM}
+EOF
+  fi
+  cat <<EOF
     mode tcp
     # TLS is terminated here, so these rules see the decrypted stream. Start
     # routing as soon as the client has sent anything: the old rules waited
@@ -160,6 +196,7 @@ EOF
 EOF
   api_rules
   if (( XRAY_ON )); then
+    xray_stream_rules
     cat <<EOF
     acl is_xray req.payload(0,0) -m reg -i '${XR_REQ_RE}'
     use_backend xray_ws if is_xray
@@ -190,15 +227,53 @@ frontend xray_ws_in
     acl p_vmess  path_sub -i vmess
     acl p_trojan path_sub -i trojan
     acl p_ss     path_sub -i ss-ws shadowsocks
-    http-request set-path /vless     if p_vless
-    http-request set-path /vmess     if p_vmess
-    http-request set-path /trojan-ws if p_trojan
+    # XHTTP: its own paths, kept as they are (the session ids follow them).
+    acl xh_vless  path_beg -i /vless-xhttp
+    acl xh_vmess  path_beg -i /vmess-xhttp
+    acl xh_trojan path_beg -i /trojan-xhttp
+    acl xh path_beg -i /vless-xhttp /vmess-xhttp /trojan-xhttp
+    http-request set-path /vless     if p_vless !xh
+    http-request set-path /vmess     if p_vmess !xh
+    http-request set-path /trojan-ws if p_trojan !xh
     http-request set-path /ss-ws     if p_ss
     http-request return status 200 if !p_vless !p_vmess !p_trojan !p_ss
+    use_backend xr_xh_vless  if xh_vless
+    use_backend xr_xh_vmess  if xh_vmess
+    use_backend xr_xh_trojan if xh_trojan
     use_backend xr_vless  if p_vless
     use_backend xr_vmess  if p_vmess
     use_backend xr_trojan if p_trojan
     use_backend xr_ss     if p_ss
+
+# HTTP/2 from the TCP frontends (TLS with ALPN h2, or h2c): gRPC by
+# content-type, a service name that contains the word (the method, Tun or
+# TunMulti, is kept); XHTTP by its paths; the website API (/vps/) and
+# nginx (/nadia/) for browsers and websites that speak HTTP/2. Anything
+# else gets 404.
+frontend xray_h2_in
+    bind 127.0.0.1:${XR_PORT_H2} accept-proxy proto h2
+    mode http
+    timeout http-request 15s
+    http-request del-header x-forwarded-for
+    option forwardfor
+    acl grpc     req.hdr(content-type) -m beg application/grpc
+    acl p_vless  path_sub -i vless
+    acl p_vmess  path_sub -i vmess
+    acl p_trojan path_sub -i trojan
+    http-request set-path %[path,regsub(^.*/,/vless-grpc/)]  if grpc p_vless
+    http-request set-path %[path,regsub(^.*/,/vmess-grpc/)]  if grpc p_vmess
+    http-request set-path %[path,regsub(^.*/,/trojan-grpc/)] if grpc p_trojan
+EOF
+    (( API_ON )) && echo '    use_backend nadia_api if { path_beg /vps/ }'
+    cat <<EOF
+    use_backend nginx_h if { path_beg /nadia/ }
+    use_backend xr_grpc_vless  if grpc { path_beg /vless-grpc/ }
+    use_backend xr_grpc_vmess  if grpc { path_beg /vmess-grpc/ }
+    use_backend xr_grpc_trojan if grpc { path_beg /trojan-grpc/ }
+    use_backend xr_xh_vless  if !grpc { path_beg -i /vless-xhttp }
+    use_backend xr_xh_vmess  if !grpc { path_beg -i /vmess-xhttp }
+    use_backend xr_xh_trojan if !grpc { path_beg -i /trojan-xhttp }
+    default_backend xr_h2_none
 
 # SlowDNS: dnstt forwards every stream here. SSH clients send "SSH-" first;
 # one that waits for the server instead gets Dropbear after 2 s. Any other
@@ -233,6 +308,55 @@ backend xray_raw
 backend xray_ws
     mode tcp
     server xr_ws 127.0.0.1:${XR_PORT_WS_HTTP} send-proxy-v2
+
+backend xray_h2
+    mode tcp
+    server xr_h2 127.0.0.1:${XR_PORT_H2} send-proxy-v2
+
+backend xr_h2_none
+    mode http
+    http-request return status 404
+
+# nginx for /nadia/ over HTTP/2 (it expects the PROXY protocol).
+backend nginx_h
+    mode http
+    server nginx_h 127.0.0.1:81 send-proxy
+
+backend xr_hu_vmess
+    mode tcp
+    server xr_hu_vmess 127.0.0.1:${XR_PORT_VMESS_HU} send-proxy-v2
+
+backend xr_hu_vless
+    mode tcp
+    server xr_hu_vless 127.0.0.1:${XR_PORT_VLESS_HU} send-proxy-v2
+
+backend xr_hu_trojan
+    mode tcp
+    server xr_hu_trojan 127.0.0.1:${XR_PORT_TROJAN_HU} send-proxy-v2
+
+backend xr_grpc_vmess
+    mode http
+    server xr_grpc_vmess 127.0.0.1:${XR_PORT_VMESS_GRPC} proto h2
+
+backend xr_grpc_vless
+    mode http
+    server xr_grpc_vless 127.0.0.1:${XR_PORT_VLESS_GRPC} proto h2
+
+backend xr_grpc_trojan
+    mode http
+    server xr_grpc_trojan 127.0.0.1:${XR_PORT_TROJAN_GRPC} proto h2
+
+backend xr_xh_vmess
+    mode http
+    server xr_xh_vmess 127.0.0.1:${XR_PORT_VMESS_XHTTP}
+
+backend xr_xh_vless
+    mode http
+    server xr_xh_vless 127.0.0.1:${XR_PORT_VLESS_XHTTP}
+
+backend xr_xh_trojan
+    mode http
+    server xr_xh_trojan 127.0.0.1:${XR_PORT_TROJAN_XHTTP}
 
 backend xr_vmess
     mode http
@@ -285,7 +409,7 @@ EOF
 if [[ "$mode" == "--print" ]]; then render; exit 0; fi
 
 # The loopback ports the Xray routes add, each held by nothing or by HAProxy.
-internal_ports() { (( XRAY_ON )) && echo "${XR_PORT_TLS_LOCAL} ${XR_PORT_WS_HTTP} ${XR_PORT_DNS_MUX}"; }
+internal_ports() { (( XRAY_ON )) && echo "${XR_PORT_TLS_LOCAL} ${XR_PORT_WS_HTTP} ${XR_PORT_H2} ${XR_PORT_DNS_MUX}"; }
 port_owner() { ss -ltnpH "( sport = :$1 )" 2>/dev/null | grep -o 'users:(("[^"]*"' | head -1 | cut -d'"' -f2; }
 
 ports_free() {

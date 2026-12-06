@@ -11,6 +11,7 @@
 # ========================================================
 . /usr/local/sbin/lib/xray.sh
 . /usr/local/sbin/lib/noobz.sh
+. /usr/local/sbin/lib/wg.sh
 
 require_root
 
@@ -53,8 +54,8 @@ if [[ -z "$PASSWORD" ]] || ! unzip -t -P "$PASSWORD" "$backup_file" &>/dev/null;
 fi
 
 # Nothing is extracted from an archive with absolute paths, ".." or links.
-names=$(unzip -Z1 "$backup_file" 2>/dev/null) || { err "Cannot list the archive."; exit 1; }
-if grep -qE '(^/|(^|/)\.\.(/|$))' <<<"$names"; then
+entries=$(unzip -Z1 "$backup_file" 2>/dev/null) || { err "Cannot list the archive."; exit 1; }
+if grep -qE '(^/|(^|/)\.\.(/|$))' <<<"$entries"; then
   err "The archive has paths outside its own folder; refused."; exit 1
 fi
 if unzip -Z "$backup_file" 2>/dev/null | grep -q '^l'; then
@@ -91,6 +92,8 @@ check_db() {
               AND (length(secret) != 36 OR secret GLOB '*[^0-9a-f-]*'))
           OR (protocol IN ('trojan','shadowsocks','noobzvpn')
               AND (length(secret) NOT BETWEEN 6 AND 64 OR secret GLOB '*[^A-Za-z0-9._-]*'))
+          OR (protocol = 'wireguard' AND status != 'deleted'
+              AND (length(secret) != 44 OR secret GLOB '*[^A-Za-z0-9+/=]*'))
           OR status NOT IN ('active','suspended','expired','deleted')
           OR typeof(expired_at) != 'integer' OR expired_at < 0
           OR typeof(limit_ip) != 'integer' OR limit_ip < 0
@@ -168,6 +171,20 @@ restore_data() {
       warn "Ignoring the backup's REALITY settings: not valid."
     fi
   fi
+  # WireGuard server key and port, checked before they are used.
+  if [[ -f "$work/etc/wg/server.key" ]]; then
+    v=$(tr -d '[:space:]' <"$work/etc/wg/server.key")
+    if wg_valid_key "$v"; then
+      mkdir -p "$WG_DIR"; chmod 700 "$WG_DIR"
+      ( umask 077; printf '%s\n' "$v" >"$WG_KEY" )
+      if [[ -f "$work/etc/wg.conf" ]] && grep -qE '^PORT=[0-9]{1,5}$' "$work/etc/wg.conf"; then
+        grep -E '^PORT=[0-9]{1,5}$' "$work/etc/wg.conf" | tail -1 >"$WG_SETTINGS"
+      fi
+      ok "WireGuard server key restored"
+    else
+      warn "Ignoring the backup's WireGuard key: wrong format."
+    fi
+  fi
   # Website API token and allowed IPs (api-setup), checked line by line.
   if [[ -f "$work/etc/nadia-api/token" ]]; then
     v=$(tr -d '[:space:]' <"$work/etc/nadia-api/token")
@@ -230,6 +247,10 @@ fi
 # (the traffic used starts again from 0 there).
 if nz_installed; then
   nz_sync || warn "NoobzVPN accounts not rebuilt; run: noobz-sync"
+fi
+# WireGuard: the restored key and peers (port changes need the unit again).
+if wg_installed; then
+  /usr/local/sbin/wg-setup refresh >/dev/null 2>&1 || warn "WireGuard not rebuilt; run: wg-setup install"
 fi
 
 line

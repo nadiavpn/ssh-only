@@ -11,9 +11,9 @@ __AS_DB_LOADED=1
 [[ -n "${__AS_COMMON_LOADED:-}" ]] || . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 AS_SQLITE_TIMEOUT=8000
-# Every protocol an account row may have. Databases made before Xray only
-# allowed 'ssh'; db_migrate_protocols rebuilds their table once.
-AS_PROTOCOLS_SQL="'ssh','vmess','vless','trojan','shadowsocks','noobzvpn'"
+# Every protocol an account row may have. A database made by an older
+# version allows fewer; db_migrate_protocols rebuilds its table once.
+AS_PROTOCOLS_SQL="'ssh','vmess','vless','trojan','shadowsocks','noobzvpn','wireguard'"
 
 db_exec() {
   local sql="$1"
@@ -63,6 +63,15 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE INDEX IF NOT EXISTS idx_accounts_proto_status ON accounts(protocol,status);
 CREATE INDEX IF NOT EXISTS idx_accounts_expired ON accounts(expired_at);
 
+-- WireGuard: the address and keys of each account (lib/wg.sh). The
+-- client's private key is accounts.secret.
+CREATE TABLE IF NOT EXISTS wg_peers (
+  username  TEXT PRIMARY KEY,
+  ip        TEXT NOT NULL UNIQUE,
+  pubkey    TEXT NOT NULL,
+  psk       TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
   ts        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
@@ -86,8 +95,12 @@ INSERT OR IGNORE INTO meta(key,value) VALUES ('schema_version','1');
 # Two processes racing here both rebuild; the second copy is identical.
 db_migrate_protocols() {
   local sql
+  local p missing=0
   sql=$(db_query "SELECT sql FROM sqlite_master WHERE type='table' AND name='accounts';" 2>/dev/null) || return 0
-  [[ -n "$sql" && "$sql" != *"'vmess'"* ]] || return 0
+  [[ -n "$sql" ]] || return 0
+  # Any protocol of this version the table does not allow yet.
+  for p in ${AS_PROTOCOLS_SQL//,/ }; do [[ "$sql" == *"$p"* ]] || missing=1; done
+  (( missing )) || return 0
   # -bail: without it sqlite3 carries on after a failed statement, and the
   # DROP TABLE would run even if the copy had failed.
   sqlite3 -bail -cmd ".timeout ${AS_SQLITE_TIMEOUT}" "$AS_DB" "
@@ -117,7 +130,7 @@ DROP TABLE accounts;
 ALTER TABLE accounts_v2 RENAME TO accounts;
 CREATE INDEX IF NOT EXISTS idx_accounts_proto_status ON accounts(protocol,status);
 CREATE INDEX IF NOT EXISTS idx_accounts_expired ON accounts(expired_at);
-INSERT OR REPLACE INTO meta(key,value) VALUES ('schema_version','2');
+INSERT OR REPLACE INTO meta(key,value) VALUES ('schema_version','3');
 COMMIT;" >/dev/null 2>&1 || echo "db: could not extend the protocol list of ${AS_DB}" >&2
 }
 

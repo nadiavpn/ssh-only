@@ -37,7 +37,8 @@ fi
 
 echo "[1/8] Stopping and disabling services..."
 SERVICES=(
-    haproxy nginx dropbear ssh-ws slowdns badvpn zivpn squid xray noobzvpns
+    haproxy nginx dropbear ssh-ws slowdns badvpn badvpn@7100 badvpn@7200 badvpn@7300
+    zivpn squid xray noobzvpns nadia-wg nadia-ovpn-net
     autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
     ssh-guard.timer
     nadia-api.service nadia-api.socket nadia-api-exec.socket
@@ -52,10 +53,16 @@ done
 echo "[2/8] Removing systemd unit files..."
 rm -f /etc/systemd/system/ssh-ws.service
 rm -f /etc/systemd/system/slowdns.service
-rm -f /etc/systemd/system/badvpn.service
+rm -f /etc/systemd/system/badvpn.service /etc/systemd/system/badvpn@.service
 rm -f /etc/systemd/system/zivpn.service
 rm -f /etc/systemd/system/xray.service
 rm -f /etc/systemd/system/noobzvpns.service
+rm -f /etc/systemd/system/nadia-wg.service /etc/sysctl.d/90-nadia-wg.conf
+rm -f /etc/systemd/system/nadia-ovpn-net.service \
+      /etc/systemd/system/nftables.service.d/nadia-wg.conf \
+      /etc/systemd/system/nftables.service.d/nadia-ovpn-net.conf
+rm -f /etc/sysctl.d/90-nadia-conntrack.conf /etc/modules-load.d/nadia-conntrack.conf \
+      /etc/modprobe.d/nadia-conntrack.conf
 rm -f /etc/systemd/system/nadia-api.socket /etc/systemd/system/nadia-api.service \
       /etc/systemd/system/nadia-api-exec.socket /etc/systemd/system/nadia-api-exec@.service
 rm -f /etc/systemd/system/dropbear.service
@@ -64,6 +71,14 @@ rm -f /etc/systemd/system/limit-ip-ssh.timer /etc/systemd/system/limit-ip-ssh.se
 rm -f /etc/systemd/system/backup.timer       /etc/systemd/system/backup.service
 rm -f /etc/systemd/system/fixlog.timer       /etc/systemd/system/fixlog.service
 rm -f /etc/systemd/system/clean.timer        /etc/systemd/system/clean.service
+# fixlog --install: quiet drop-ins and the journal's caps (journald keeps
+# running with its defaults after the restart below).
+rm -rf /etc/systemd/system/autoexpire.service.d /etc/systemd/system/limit-ip-ssh.service.d \
+       /etc/systemd/system/backup.service.d
+if [[ -f /etc/systemd/journald.conf.d/90-nadia.conf ]]; then
+  rm -f /etc/systemd/journald.conf.d/90-nadia.conf
+  systemctl restart systemd-journald 2>/dev/null
+fi
 rm -f /etc/systemd/system/ssh-guard.timer    /etc/systemd/system/ssh-guard.service
 # tmpfiles entry that re-creates /run/sshd on every boot.
 rm -f /etc/tmpfiles.d/sshd.conf 2>/dev/null
@@ -120,6 +135,11 @@ rm -f /usr/local/bin/xray
 rm -rf /usr/local/share/xray /usr/local/etc/xray /var/log/xray
 rm -f /etc/logrotate.d/xray
 getent passwd xray >/dev/null && userdel xray 2>/dev/null
+# WireGuard (wg-setup): the interface and its nftables table (the unit's
+# stop already removed them; this covers a unit that was not running).
+ip link del wg-nadia 2>/dev/null
+nft delete table inet nadia_wg 2>/dev/null
+nft delete table inet nadia_ovpn 2>/dev/null
 # NoobzVPN (noobz-setup): binary, config, its users list and system user.
 rm -f /usr/local/bin/noobzvpns
 rm -rf /etc/noobzvpns
@@ -140,7 +160,7 @@ for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     cek-user cert-deploy expire-all net-guard zivpn-sync squid-rules \
     haproxy-cfg menu-xray xray-setup xray-sync xp-xray limit-ip-xray quota-xray \
     api-setup api-exec menu-api \
-    menu-noobz noobz-setup noobz-sync xp-noobz; do
+    menu-noobz noobz-setup noobz-sync xp-noobz udpgw-setup menu-wg wg-setup xp-wg sys-tune ovpn-net; do
     rm -f "/usr/local/sbin/$cmd"
 done
 

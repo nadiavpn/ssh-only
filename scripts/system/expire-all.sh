@@ -13,4 +13,14 @@ xp-ssh
 [[ -x /usr/local/sbin/limit-ip-xray ]] && limit-ip-xray
 [[ -x /usr/local/sbin/quota-xray ]] && quota-xray
 [[ -x /usr/local/sbin/xp-noobz ]] && xp-noobz
+[[ -x /usr/local/sbin/xp-wg ]] && xp-wg
+# A version installed by an older menu-update did not get the steps a new
+# version needs besides its files (menu-update --post-update): run them
+# once, as their own unit, not inside this minute job.
+if [[ -s /etc/ssh-only/.commit && -x /usr/local/sbin/menu-update ]] \
+   && ! cmp -s /etc/ssh-only/.commit /etc/ssh-only/.post-update \
+   && ! systemctl is-active --quiet nadia-post-update.service; then
+  systemd-run --quiet --no-block --collect --unit=nadia-post-update \
+    /usr/local/sbin/menu-update --post-update
+fi
 exit 0

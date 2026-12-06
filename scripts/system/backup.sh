@@ -52,6 +52,11 @@ if [[ -s "${AS_ETC}/xray/reality.conf" ]]; then
 fi
 # Website API token and allowed IPs: the website keeps working after a
 # restore on a new server.
+# WireGuard's server key and port: every client config depends on them.
+if [[ -s "${AS_ETC}/wg/server.key" ]]; then
+  mkdir -p "$work/etc/wg"; cp -f "${AS_ETC}/wg/server.key" "$work/etc/wg/"
+  cp -f "${AS_ETC}/wg.conf" "$work/etc/" 2>/dev/null
+fi
 if [[ -s /etc/nadia-api/token ]]; then
   mkdir -p "$work/etc/nadia-api"; cp -f /etc/nadia-api/token /etc/nadia-api/allow "$work/etc/nadia-api/" 2>/dev/null
 fi

@@ -6,14 +6,14 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
 
 ## Features
 
-- **SSH Stack**: OpenSSH (22, 3303, 222, 2269, 777, 444, 555, 999), Dropbear SSH (90 and 109, built from source, 2019.78), GO-TUNNEL PRO SSH-WebSocket (80, 443, 8888), BadVPN UDPGW (7300), OpenVPN TCP (1194).
+- **SSH Stack**: OpenSSH (22, 3303, 222, 2269, 777, 444, 555, 999), Dropbear SSH (90 and 109, built from source, 2019.78), GO-TUNNEL PRO SSH-WebSocket (80, 443, 8888), BadVPN UDPGW (7100, 7200, 7300), OpenVPN TCP (1194).
 
   Ports 80 and 443 are served by HAProxy, so SSH on those goes through it as
   WS/TLS rather than through sshd directly. Port 109 is kept because the SSH
   WebSocket proxy and SlowDNS forward into it. The installer skips any extra
   port another service already holds, and validates `sshd_config` with
   `sshd -t` before restarting — a bad file is rolled back automatically.
-- **BadVPN UDPGW**: UDP gateway on `127.0.0.1:7300`, compiled from source (`ambrop72/badvpn`, tag 1.999.130, UDPGW-only build). Needed for UDP traffic — games, VoIP and DNS-over-UDP — inside an SSH tunnel. Managed as `badvpn.service`.
+- **BadVPN UDPGW**: UDP gateway on `127.0.0.1:7100`, `7200` and `7300` (apps differ in the port they expect; 7300 is the usual one), compiled from source (`ambrop72/badvpn`, tag 1.999.130, UDPGW-only build). Needed for UDP traffic — games, VoIP and DNS-over-UDP — inside an SSH tunnel. `udpgw-setup install` (run by the installer and by menu-update) starts one `badvpn@PORT.service` per port, as an unprivileged dynamic user that logs warnings and errors only. A port something else already serves is left to it: the SSH WS engine (`ssh-ws`) runs its own UDPGW on 7300, so on most servers 7300 is ssh-ws and 7100/7200 are BadVPN. `udpgw-setup status` shows who serves each port.
 
   Building it uses two methods in order: the repo's own gcc script
   (`compile-udpgw.sh`), then cmake with `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`.
@@ -38,11 +38,12 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   anything.
 - **Xray (VMess, VLESS, Trojan, Shadowsocks)**: separate accounts per protocol, each with its own expiry and Limit IP (menu 12-15). WebSocket on every HAProxy port with any path that contains the protocol name (custom path), any Host/SNI (bug host) and an optional payload request first; REALITY on 443 for VLESS, Trojan and VMess; VLESS/Trojan/VMess over SlowDNS. See [Xray](#xray-vmess-vless-trojan-shadowsocks).
 - **NoobzVPN**: accounts for the NoobzVPN app (menu 18) on TCP 2086 and SSL 2087, with expiry, device limit, quota, lock and trial, also in the website API. See [NoobzVPN](#noobzvpn).
+- **WireGuard**: kernel WireGuard on udp 51820 (menu 19): one key pair per account, client config and QR code, expiry, quota, lock, new keys and trial, also in the website API. See [WireGuard](#wireguard).
 - **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass. One SSH account covers every transport: OpenSSH, Dropbear, WS/TLS, SlowDNS (forwards to Dropbear), BadVPN UDPGW and ZiVPN (same password).
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
 - **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`), auto-expire daemon (`auto-expire`).
 - **Automatic Cache & Log Cleaner**: daily systemd timer (`clean.timer`) that purges apt cache, vacuums the journal, trims tmp and oversized logs, deletes old backups, and drops the page cache. Manual menu: System -> Cache / Log Cleaner.
-- **Self-Update**: pull the latest management scripts straight from GitHub without reinstalling. Menu: System -> Update Script (check / force update). Accounts, database, certificates and installed services are left untouched.
+- **Self-Update**: pull the latest management scripts straight from GitHub without reinstalling. Menu: System -> Update Script (check / force update). Accounts, database and certificates are left untouched; see [Updating](#updating) for what else an update applies.
 - **SQLite Database**: Native SQLite storage (`/etc/ssh-only/ssh.db`) with WAL journal mode and full audit logging.
 - **System Tools**: Dynamic RAM-aware swap management, DNS Changer, Timezone Changer, Dropbear Version Compiler, Service Status Inspector, Telegram Notification setup, Encrypted Backup & Restore.
 
@@ -154,17 +155,20 @@ Download the client binary for your users via menu -> `7`.
 | SSH Direct (TLS) | 443, 447 (stream starting with `SSH-` goes to Dropbear) |
 | WS / Any plain | 80, 8080, 2082, 8880 |
 | SSH-WebSocket direct | 8888 |
-| BadVPN UDPGW | 7300 (local only: clients reach it inside the SSH tunnel) |
+| BadVPN UDPGW | 7100, 7200, 7300 (local only: clients reach it inside the SSH tunnel) |
 | SlowDNS (DNSTT, udp) | 53 (5300 redirected to 53) |
 | OpenVPN TCP | 1194 |
 | OpenVPN UDP | 25000 |
 | Squid Proxy | 3128 (relays to this server only) |
 | ssh-ws REST API | 8081 (local only, see [net-guard](#net-guard)) |
 | UDP Custom (ziVPN) | udp 36712 by default (any port/range you set) |
-| Xray WS (VMess/VLESS/Trojan/SS) | 443, 447, 8443, 2083 (TLS); 80, 8080, 2082, 8880 |
+| Xray WS, HTTPUpgrade, gRPC, XHTTP (VMess/VLESS/Trojan; WS also SS) | 443, 447, 8443, 2083 (TLS); 80, 8080, 2082, 8880 |
+| Xray TCP (VLESS/Trojan) | the same ports |
 | Xray REALITY (VLESS/Trojan/VMess) | 443 (split by SNI before TLS) |
-| Xray internal | 10001-10007, 10443 (Xray), 10022, 10080, 10444 (HAProxy); 127.0.0.1 only |
+| Xray mKCP | udp 7101 (VMess), 7102 (VLESS, TLS), 7103 (Trojan, TLS) |
+| Xray internal | 10001-10007, 10011-10013, 10031-10033, 10041-10043, 10443 (Xray); 10022, 10080, 10082, 10444 (HAProxy); 127.0.0.1 only |
 | NoobzVPN | 2086 (TCP), 2087 (SSL); changeable in menu 18 -> 11 |
+| WireGuard | udp 51820; changeable in menu 19 -> 11 (clients use 10.66.0.0/16) |
 
 Not yet included (needs its own component): OHP (9080/9088).
 
@@ -220,6 +224,7 @@ Main menu:
 | 16 | Xray Settings (install / repair, REALITY SNI, status) |
 | 17 | Website API (install, token, allowed IPs) |
 | 18 | NoobzVPN (accounts, install, ports) |
+| 19 | WireGuard (accounts, config / QR, install, port) |
 | 00 | Banner SSH (/etc/issue.net) |
 | 10 | Update Script (same as System -> 11) |
 
@@ -335,6 +340,38 @@ line counts: a `Host: vmess.example.com` header, the host of an absolute URI
 (`GET http://sg.trojan-vpn.id/`), a `CONNECT` line or a query string does not
 send SSH traffic to Xray.
 
+**Other transports.** VMess, VLESS and Trojan also run over HTTPUpgrade,
+gRPC, XHTTP, TCP and mKCP. Every account works on all of them; the account
+details and the API list one link per transport. Nothing changes for WS or
+SSH clients: HAProxy tells the transports apart by the first bytes a client
+sends, never by the port.
+
+| Transport | Ports | Path / service | Notes |
+|-----------|-------|----------------|-------|
+| WebSocket | all HAProxy ports | any path containing the word | see above |
+| HTTPUpgrade | all HAProxy ports | exactly `/vmess-up`, `/vless-up`, `/trojan-up` | any Host; do not add `?ed=` (Xray's early data for HTTPUpgrade loses data) |
+| gRPC | TLS ports (h2), or the HTTP ports as h2c | any service name containing the word (`vless-grpc`, `cdn-vless`, ...) | multi mode works too |
+| XHTTP | all HAProxy ports, HTTP/1.1 or HTTP/2 | `/vmess-xhttp`, `/vless-xhttp`, `/trojan-xhttp` | mode `auto` |
+| TCP (raw) | all HAProxy ports, plain or TLS | - | VLESS and Trojan only: VMess has no header that tells it from SSH, so VMess TCP is REALITY or SlowDNS |
+| mKCP | udp 7101 / 7102 / 7103 | - | VMess without TLS, VLESS and Trojan with the panel's certificate; header `none` |
+| REALITY | 443 | - | VLESS flow `xtls-rprx-vision`, or `xtls-rprx-vision-udp443` (lets QUIC/UDP 443 through) |
+
+How HAProxy routes them: TLS offers ALPN `h2` first (gRPC needs it, and
+browser-like apps offer both), but only a stream that starts with the
+HTTP/2 preface goes to the HTTP/2 frontend (`127.0.0.1:10082`), which sends
+gRPC by content type and XHTTP by path to Xray, `/vps/` to the website API
+and `/nadia/` to nginx; anything else gets 404. A client that negotiates h2
+and then sends an HTTP/1 payload or SSH is routed exactly as before.
+HTTPUpgrade request lines are matched in TCP mode and passed on unparsed
+(PROXY protocol), since apps send it with or without `Sec-WebSocket-Key`.
+VLESS (first byte 0) and Trojan (56 hex digits, CRLF) are matched before
+the SSH default. mKCP is direct UDP; it is left out (no links either) while
+a UDP Custom range or another program holds one of its ports, since Xray
+would not start; UDP Custom's range check refuses those ports.
+The TLS that Xray serves itself (mKCP) uses a copy of the panel certificate
+(`/usr/local/etc/xray/tls.crt`, `tls.key`), read again hourly, so renewals
+need no restart.
+
 **REALITY on 443.** HAProxy reads the SNI before TLS: a REALITY name goes to
 Xray, anything else is TLS-terminated by HAProxy exactly as before. The
 inbound is VLESS (flow `xtls-rprx-vision`); a Trojan or VMess client over
@@ -380,8 +417,9 @@ app.
 client addresses each account used in the last 2 minutes of
 `/var/log/xray/access.log`. Over the limit, the account is locked for 15
 minutes, then unlocked by `xp-xray`. Addresses come from `X-Forwarded-For`,
-set by HAProxy (a client's own header is dropped), and from the PROXY protocol
-on REALITY; SlowDNS traffic comes from 127.0.0.1 and is not counted.
+set by HAProxy (a client's own header is dropped), from the PROXY protocol
+(REALITY, TCP, HTTPUpgrade) and from the packets themselves (mKCP); SlowDNS
+traffic comes from 127.0.0.1 and is not counted.
 
 **Quota.** Xray counts each account's traffic (StatsService). `quota-xray`
 (every minute, from `expire-all`) adds it to the account and locks an account
@@ -437,13 +475,47 @@ and its sha256 (`noobz-setup` refuses any other download).
   a new binary, config, port or certificate, which reconnects NoobzVPN users
   and nobody else.
 
+## WireGuard
+
+Accounts for the WireGuard app (any platform), in menu 19. It is the
+kernel's WireGuard (`wireguard-tools` to manage it) on its own interface,
+`wg-nadia` (10.66.0.1/16), udp 51820.
+
+- **Accounts** live in the panel database (protocol `wireguard`). Each is one
+  peer with its own key pair, a preshared key and one address (10.66.x.y/32),
+  so one account is one device. The panel makes the whole client config
+  (menu: details shows it with a QR code; the API returns it); the client's
+  private key is the account's secret and goes into backups with the rest.
+  "New keys" (menu 19 -> 8, API `rekeywireguard`) stops a leaked config.
+- **Sync**: `wg syncconf` makes the interface's peers match the active
+  accounts after every change and every minute (`xp-wg`, from `expire-all`).
+  Only what differs changes, so nobody else is disconnected. An expired,
+  locked or over-quota account is simply not a peer.
+- **Quota**: WireGuard's per-peer counters are added to the account every
+  minute; at the quota the account is locked, until the quota is raised, the
+  usage reset or the account renewed.
+- **Isolation** (`nftables` table `inet nadia_wg`): customers reach the
+  internet through NAT, but not this server itself, private, link-local or
+  CGNAT networks (the provider's private network and metadata address
+  included), each other, or SMTP (port 25: spam would get the server's address
+  listed). TCP MSS is clamped to the tunnel's MTU (1420).
+- **Endpoint**: the domain when it points to this server, else its IP (a
+  domain behind a CDN proxy would not carry UDP). The provider's firewall
+  must let udp/51820 in.
+- **Service**: `nadia-wg.service` brings the interface up at boot (`wg-setup
+  up`); `wg-setup install` installs or repairs it and is safe to run again.
+  A port change (`wg-setup port N`) keeps every session, but customers need
+  their config again.
+
 ## Website API (`/vps/`)
 
 An HTTP API for selling accounts from your own website, with the same paths
 and fields as the Potato Tunneling API (`/vps/sshvpn`, `/vps/vmessall`,
 `/vps/checkconfigvless/{username}`, `/vps/renewtrojan/{username}/{expired}`,
 ...), plus Shadowsocks (`/vps/shadowsocksall`, ...), NoobzVPN (`/vps/noobzvpn`,
-`/vps/trialnoobzvpn`, `/vps/checkconfignoobzvpn/{username}`, ...) and `/vps/info`.
+`/vps/trialnoobzvpn`, `/vps/checkconfignoobzvpn/{username}`, ...), WireGuard
+(`/vps/wireguard`, `/vps/trialwireguard`, `/vps/checkconfigwireguard/{username}`,
+`/vps/rekeywireguard/{username}`, ...) and `/vps/info`.
 
 Install it from `menu` -> `17` -> `1`, then add your website server's IP
 (`17` -> `4`). Documentation with every endpoint (Swagger UI, try-it-out):
@@ -494,6 +566,32 @@ How it is built (`api-setup`):
   without a restart. Both are in the backup.
 - Swagger UI 5.36.0 is downloaded at install and checked against its npm
   hash; if that fails, the docs page loads it from jsDelivr with SRI hashes.
+
+## Logs, cache and tuning
+
+Nothing here may fill the disk:
+
+- **Logs** (`fixlog`, every hour): a log over 10 MB keeps its last 5000
+  lines, in place (syslog, auth, HAProxy, ssh-ws, nginx, Squid, Xray,
+  OpenVPN); rotated logs older than 7 days are deleted.
+- **Journal**: capped at 200 MB and 7 days by journald itself
+  (`/etc/systemd/journald.conf.d/90-nadia.conf`). The per-minute jobs
+  (`autoexpire`, `limit-ip-ssh`) and the hourly backup keep only warnings and
+  errors there. BadVPN logs warnings only, and a UDPGW port something else
+  holds is left alone (the old single BadVPN unit crash-looped there every
+  3 seconds and filled the journal).
+- **Cache** (`clean`, daily): apt cache and unused packages, `/tmp` entries
+  older than 2 days, old backups, the kernel's page cache. Run it by hand
+  from the system menu.
+- Override the numbers in `/etc/ssh-only/clean.conf` (`LOG_MAX_MB`,
+  `LOG_KEEP_LINES`, `ROTATED_KEEP_DAYS`, `JOURNAL_MAX`, `JOURNAL_DAYS`, ...).
+
+**Connection tracking** (`sys-tune`; `sys-tune status` shows it): up to
+65536 tracked connections (the kernel's default on a 1 GB VPS is 8192, and a
+full table drops new connections), and an idle established TCP entry is
+forgotten after 7440 s instead of 5 days (7440 s is the shortest RFC 5382
+allows NAT, so idle tunnels keep working). BBR and fq are set by the
+installer.
 
 ## Security hardening
 
@@ -604,10 +702,16 @@ engine, which drops every WS customer).
 `inet ssh_only_guard`, which:
 
 - refuses every connection to tcp/8081 (the API), loopback included;
-- drops tcp/7300 (UDPGW) and tcp/81 (nginx behind HAProxy) unless they come
-  from the server itself (tunnel clients reach UDPGW as `127.0.0.1:7300`, so
-  they are unaffected);
-- redirects SlowDNS's udp/5300 to udp/53.
+- drops tcp/7100, 7200, 7300 (UDPGW) and tcp/81 (nginx behind HAProxy)
+  unless they come from the server itself (tunnel clients reach UDPGW as
+  `127.0.0.1:7300`, so they are unaffected);
+- redirects SlowDNS's udp/5300 to udp/53;
+- lets only HAProxy, Xray and root connect to the internal ports that take
+  the client's address from the connection (PROXY protocol,
+  X-Forwarded-For): HAProxy's 10080, 10082 and 10444 and Xray's inbounds
+  (10001-10007, 10011-10043, 10443). A customer's SSH port forward runs as
+  the customer and could otherwise claim any address there (the API's
+  allowed IPs, Xray's Limit IP).
 
 Nothing else in the firewall is read or changed: fail2ban's and your
 provider's rules stay as they are. `nftables.service` flushes every table when
@@ -627,6 +731,18 @@ OpenVPN checks username and password through its own PAM service,
 shell). Root and system accounts are refused before any password is checked;
 with the generic `login` service they could be guessed without limit, since
 fail2ban watches sshd only.
+
+**Customers' internet** (`ovpn-net`, `nadia-ovpn-net.service`): OpenVPN
+sends a customer's whole traffic through the tunnel, so the server
+translates it to its own address (NAT; earlier versions left this to the
+operator, and customers connected without internet). The nftables table
+`inet nadia_ovpn` also keeps them off this server itself, private,
+link-local and CGNAT networks, each other, and SMTP (port 25), like
+WireGuard. The TCP server uses 10.9.0.0/24 and the UDP server 10.9.1.0/24
+(both used 10.9.0.0/24, so one server's replies went to the other's tunnel);
+an update moves an old UDP server when nobody is connected to it. The
+tables of WireGuard, OpenVPN and net-guard come back by themselves after
+`systemctl restart nftables` (whose config flushes every table).
 
 ## Squid (3128)
 
@@ -658,11 +774,22 @@ Once installed on a VPS you do not need to reinstall to get new versions. Open
 Update sources, in order: the local git checkout (if present, via `git pull`),
 otherwise the GitHub tarball of the exact commit that was checked. A checkout
 with uncommitted changes is refused rather than deployed. `/etc/ssh-only/.commit`
-records the commit that was actually deployed. Only the management scripts
-(`/usr/local/sbin`) and libraries (`/usr/local/sbin/lib`) are replaced, and
-net-guard and the certbot hooks are (re)applied; accounts, the SQLite
-database, TLS certificates and running services are not modified, and nobody
-is disconnected.
+records the commit that was actually deployed. The management scripts
+(`/usr/local/sbin`) and libraries (`/usr/local/sbin/lib`) are replaced, then
+the new version's own steps run (`menu-update --post-update`): timers,
+net-guard, certbot hooks, the API, NoobzVPN, OpenVPN's NAT, conntrack, log
+caps, WireGuard, UDPGW, and Xray's config with HAProxy's routes. Each is
+safe to run again; HAProxy is reloaded, not restarted. Accounts, the SQLite
+database and TLS certificates are not modified. Xray restarts once when the
+new version changes its config (its users reconnect); nobody else is
+disconnected. An update made by an older menu-update, which does not know
+these steps, gets them within a minute (`expire-all` runs them once per
+commit, as `nadia-post-update.service`).
+
+If Xray will not start with a new config (a port taken since it was
+checked), the previous config is put back at once and the failed one kept
+as `/usr/local/etc/xray/.config.failed.json`; `xray-sync` tries again after
+the cause is fixed.
 
 ## Reinstalling
 

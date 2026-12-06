@@ -347,7 +347,7 @@ fi
 # Extra SSH ports. Ports 80 and 443 are NOT listed because HAProxy already
 # owns them (SSH over WS/TLS is served there through the proxy).
 # Ports already used by other services are skipped: 109 (Dropbear),
-# 8888 (WS), 7300 (BadVPN), 1194 (OpenVPN), 8081 (API), 53/5300 (SlowDNS).
+# 8888 (WS), 7100/7200/7300 (BadVPN), 1194 (OpenVPN), 8081 (API), 53/5300 (SlowDNS).
 #
 # HARD LIMIT: sshd accepts at most 16 listening sockets (MAX_LISTEN_SOCKS),
 # and every "Port" line costs TWO of them - one IPv4 and one IPv6. Nine Port
@@ -689,7 +689,7 @@ if [[ -f "/usr/local/sbin/menu" ]]; then
   if [[ "$menu_choice" == "1" ]]; then
     # This installer calls these helpers further down; an older install may
     # not have them, so skipping would leave the API open or Squid unchanged.
-    for helper in net-guard cert-deploy zivpn-sync squid-rules haproxy-cfg xray-setup; do
+    for helper in net-guard cert-deploy zivpn-sync squid-rules haproxy-cfg xray-setup udpgw-setup wg-setup sys-tune fixlog ovpn-net; do
       if [[ ! -x "/usr/local/sbin/${helper}" ]]; then
         print_warn "${helper} is missing; updating the menu scripts anyway."
         menu_install_logic
@@ -1020,110 +1020,16 @@ else
   print_info "AppArmor not active; continuing."
 fi
 
-# --- BadVPN UDPGW (UDP gateway on 7300, needed for games/VoIP over SSH) ---
-# The wild-HTTP WS engine (wildhttp_install_logic) runs its own UDPGW on the
-# same port 7300. Running both means one of them can never bind: the loser
-# crash-loops forever (7400+ restarts and counting on a real host) and only
-# spams the journal. Whichever one holds the port is enough, so this step is
-# skipped when 7300 is already taken.
-badvpn_install_logic() {
-  # If a UDPGW is already listening on 7300, nothing to do here.
-  if ss -tlnH 2>/dev/null | grep -qE '[:.]7300([[:space:]]|$)'; then
-    if systemctl is-active --quiet ssh-ws 2>/dev/null; then
-      print_info "UDPGW on 7300 is already served by ssh-ws; skipping BadVPN (avoids a port clash)."
-      systemctl disable --now badvpn >/dev/null 2>&1
-    else
-      print_info "Port 7300 is already in use; skipping BadVPN."
-    fi
-    return 0
-  fi
-
-  print_info "Building BadVPN UDPGW (port 7300)..."
-
-  mkdir -p /etc/badvpn
-  if [[ -x /etc/badvpn/badvpn-udpgw ]]; then
-    print_success "BadVPN UDPGW already built."
-  else
-    apt-get install -y build-essential gcc make cmake git libssl-dev >/dev/null 2>&1
-    local tmp log
-    tmp=$(mktemp -d)
-    log=/var/log/badvpn-build.log
-
-    if git clone --depth 1 --branch 1.999.130 https://github.com/ambrop72/badvpn.git "$tmp/badvpn" >/dev/null 2>&1; then
-      local built=""
-
-      # Method 1 (preferred): the repo's own cmake-free compiler. This avoids
-      # cmake >= 3.31, which rejects badvpn's "cmake_minimum_required(2.8)".
-      print_info "Trying direct gcc build (compile-udpgw.sh)..."
-      if ( cd "$tmp/badvpn" && \
-           SRCDIR="$tmp/badvpn" CC=gcc ENDIAN=little KERNEL=2.6 \
-           bash compile-udpgw.sh >"$log" 2>&1 && [[ -x udpgw ]] ); then
-        install -m 0755 "$tmp/badvpn/udpgw" /etc/badvpn/badvpn-udpgw
-        built="yes"
-        print_success "BadVPN UDPGW compiled (direct gcc)."
-      else
-        print_warn "Direct build failed; trying cmake..."
-
-        # Method 2: cmake with the modern-cmake compatibility flag.
-        mkdir -p "$tmp/badvpn/build"
-        if ( cd "$tmp/badvpn/build" && \
-             cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 \
-                      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >>"$log" 2>&1 && \
-             make -j"$(nproc)" >>"$log" 2>&1 && \
-             [[ -x udpgw/badvpn-udpgw ]] ); then
-          install -m 0755 "$tmp/badvpn/build/udpgw/badvpn-udpgw" /etc/badvpn/badvpn-udpgw
-          built="yes"
-          print_success "BadVPN UDPGW compiled (cmake)."
-        fi
-      fi
-
-      if [[ -z "$built" ]]; then
-        print_error "BadVPN build failed. Last lines of ${log}:"
-        tail -n 15 "$log" 2>/dev/null | sed 's/^/    /'
-        print_warn "The rest of the install continues; UDPGW stays unavailable."
-      fi
-    else
-      print_error "Could not download BadVPN source from GitHub (no internet?)."
-    fi
-    rm -rf "$tmp"
-  fi
-
-  if [[ -x /etc/badvpn/badvpn-udpgw ]]; then
-    cat >/etc/systemd/system/badvpn.service <<'EOF'
-[Unit]
-Description=BadVPN UDP Gateway (UDPGW)
-After=network.target
-# Stop after 5 attempts a minute instead of retrying forever: if something
-# else holds 7300, an endless crash loop only floods the journal.
-StartLimitIntervalSec=60
-StartLimitBurst=5
-
-[Service]
-Type=simple
-ExecStart=/etc/badvpn/badvpn-udpgw --listen-addr 127.0.0.1:7300 --max-clients 1024 --max-connections-for-client 8
-Restart=on-failure
-RestartSec=3
-LimitNOFILE=1048576
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    systemctl daemon-reload
-    systemctl enable badvpn --now >/dev/null 2>&1
-    if svc_badge badvpn 2>/dev/null | grep -q "ON" || systemctl is-active --quiet badvpn; then
-      print_success "BadVPN UDPGW running on 127.0.0.1:7300."
-    else
-      print_warn "BadVPN service did not start; check: journalctl -u badvpn -n 19"
-    fi
-  else
-    print_warn "BadVPN binary not available, service not created (install continues)."
-  fi
-}
-
-if systemctl is-active badvpn &>/dev/null; then
-  print_success "BadVPN UDPGW already running."
+# --- BadVPN UDPGW (UDP gateway on 7100, 7200 and 7300, for games/VoIP over SSH) ---
+# udpgw-setup (scripts/system/udpgw-setup.sh) builds BadVPN once and runs one
+# instance per port on 127.0.0.1. A port something else already serves is
+# left to it: the wild-HTTP WS engine (installed above) runs its own UDPGW on
+# 7300, and two servers on one port only crash-loop and fill the journal.
+print_info "Setting up BadVPN UDPGW (7100, 7200, 7300)..."
+if /usr/local/sbin/udpgw-setup install; then
+  print_success "UDPGW ready on 127.0.0.1:7100, 7200 and 7300."
 else
-  badvpn_install_logic
+  print_warn "UDPGW is not complete (see above); the rest of the install continues."
 fi
 
 print_info "Obtaining SSL Certificates (Let's Encrypt)..."
@@ -1537,25 +1443,12 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
-cat >/etc/systemd/system/fixlog.service <<'EOF'
-[Unit]
-Description=Log maintenance
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/fixlog
-EOF
+# Connection tracking sized for a VPN server (sys-tune explains why).
+/usr/local/sbin/sys-tune >/dev/null 2>&1 || print_warn "sys-tune failed; conntrack keeps the kernel defaults."
 
-cat >/etc/systemd/system/fixlog.timer <<'EOF'
-[Unit]
-Description=Run log maintenance daily
-
-[Timer]
-OnCalendar=daily
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
+# Log size caps (hourly), the journal's caps and the quiet per-minute jobs:
+# fixlog writes them (menu-update runs the same).
+/usr/local/sbin/fixlog --install >/dev/null 2>&1 || print_warn "fixlog --install failed; logs are not capped."
 
 cat >/etc/systemd/system/clean.service <<'EOF'
 [Unit]
@@ -1814,8 +1707,6 @@ EOF
   echo 1 >/proc/sys/net/ipv4/ip_forward
   sed -i 's/#net.ipv4.ip_forward=1/net.ipv4.ip_forward=1/g' /etc/sysctl.d/99-ssh-only.conf 2>/dev/null
   sysctl --system >/dev/null 2>&1
-  print_warn "OpenVPN needs NAT (masquerade) for client internet; add it yourself"
-  print_warn "if your VPS firewall does not do it: iptables -t nat -A POSTROUTING -s 10.9.0.0/24 -o eth0 -j MASQUERADE"
 
   # --- OpenVPN UDP on 25000 (same keys, separate instance) ---
   # TCP_NODELAY and the "push socket-flags" line only make sense for proto tcp;
@@ -1825,6 +1716,7 @@ EOF
       -e 's/openvpn-status-tcp.log/openvpn-status-udp.log/' \
       -e '/^socket-flags /d' \
       -e '/^push "socket-flags /d' \
+      -e 's/^server 10\.9\.0\.0 /server 10.9.1.0 /' \
       /etc/openvpn/server/server-tcp-1194.conf \
       >/etc/openvpn/server/server-udp-25000.conf
 
@@ -1874,6 +1766,9 @@ else
   ovpn_install_logic
 fi
 ovpn_pam_setup
+# Customers' internet through NAT, with WireGuard's isolation (ovpn-net
+# explains); also moves an old UDP server off the TCP server's subnet.
+/usr/local/sbin/ovpn-net install || print_warn "ovpn-net failed: OpenVPN customers have no internet."
 
 # --- SlowDNS (DNSTT, udp/53 + 5300) and UDP Custom (zivpn) ---
 # The README lists both as part of the stack, so they are installed here
@@ -2081,6 +1976,17 @@ else
   print_warn "NoobzVPN not installed; retry from menu -> 18 -> 10."
 fi
 
+# --- WireGuard (udp 51820) ---
+# wg-setup (scripts/wireguard/wg-setup.sh): the kernel's WireGuard on its own
+# interface, with NAT and an nftables table that keeps customers off this
+# server's local services and private networks. Optional like NoobzVPN.
+print_info "Installing WireGuard..."
+if /usr/local/sbin/wg-setup install; then
+  print_success "WireGuard ready: accounts in menu 19."
+else
+  print_warn "WireGuard not installed; retry from menu -> 19 -> 10."
+fi
+
 # --- Squid Proxy (3128) ---
 # Customers use 3128 to reach the SSH services on THIS server (payloads).
 # squid-rules (scripts/system/squid-rules.sh) writes the rules: this server's
@@ -2113,12 +2019,12 @@ else
   squid_install_logic
 fi
 
-# --- net-guard: keep the API (8081) and UDPGW (7300) local ---
+# --- net-guard: keep the API (8081) and UDPGW (7100, 7200, 7300) local ---
 # The ssh-ws engine binds both on every interface. The API needs no key and
 # can create/delete accounts and disconnect customers.
 command -v nft >/dev/null 2>&1 || apt-get install -y nftables >/dev/null 2>&1
 if /usr/local/sbin/net-guard install >/dev/null 2>&1; then
-  print_success "net-guard: 8081 (API) and 7300 (UDPGW) reachable from this server only."
+  print_success "net-guard: 8081 (API) and 7100/7200/7300 (UDPGW) reachable from this server only."
 else
   print_warn "net-guard could not load its rules: journalctl -u net-guard -n 20"
 fi

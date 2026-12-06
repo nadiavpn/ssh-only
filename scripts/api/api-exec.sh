@@ -18,6 +18,7 @@
 # the menu (locking, rollback, ZiVPN and Xray sync).
 . "${NADIA_LIB:-/usr/local/sbin/lib}/xray.sh"
 . "${NADIA_LIB:-/usr/local/sbin/lib}/noobz.sh"
+. "${NADIA_LIB:-/usr/local/sbin/lib}/wg.sh"
 require_root >/dev/null || exit 1
 export AS_ACTOR="api"
 # err/ok/warn print colours; the messages go into JSON here.
@@ -66,6 +67,7 @@ need_proto() { xr_proto_ok "$1" || fail 400 "unknown protocol"; }
 need_xray()  { xr_installed || fail 503 "Xray is not installed on this server"; }
 need_nz()    { nz_installed || fail 503 "NoobzVPN is not installed on this server"; }
 need_nzuser() { nz_valid_username "$1" || fail 400 "invalid username (NoobzVPN: 3-16 characters: letters, numbers, _)"; }
+need_wg()    { wg_installed || fail 503 "WireGuard is not installed on this server"; }
 # Trial length ("30m", "2h", "1d") -> SECS. Sets a variable instead of
 # printing: fail() must run in this shell, not in a $( ) subshell.
 need_trial() {
@@ -135,7 +137,7 @@ ssh_json() {
              ws_none: "80, 8080, 2082, 8880, 8888",
              ws_tls: "443, 8443, 2083",
              ssl: "443, 447",
-             udpgw: "7300",
+             udpgw: "7100, 7200, 7300",
              ovpn_tcp: "1194", ovpn_udp: "25000",
              slowdns: (if $npk != "" then "53" else "" end),
              zivpn: $zport},
@@ -148,33 +150,45 @@ ssh_json() {
 }
 
 xr_json() {
-  local proto="$1" user="$2" b secret links
+  local proto="$1" user="$2" b secret links kcp=""
   b=$(base_json "$proto" "$user") || return 1
   secret=$(jq -r .secret <<<"$b")
+  xr_kcp_live "$proto" && kcp="udp $(xr_kcp_port "$proto")"
+  # The label before " (" names the transport (xr_links).
   links=$(xr_links "$proto" "$user" "$secret" | jq -Rnc '
-    [inputs | capture("^(?<k>[^|]+)\\|(?<v>.*)$")?
-     | {(if (.k | startswith("WS TLS")) then "tls"
-         elif (.k | startswith("WS")) then "none"
-         elif (.k | startswith("REALITY")) then "reality"
-         elif (.k | startswith("SlowDNS")) then "slowdns" else .k end): .v}] | add // {}')
+    {"WS TLS": "tls", "WS": "none", "HTTPUpgrade TLS": "uptls", "HTTPUpgrade": "upntls",
+     "gRPC TLS": "grpc", "gRPC": "grpcntls", "XHTTP TLS": "xhttptls", "XHTTP": "xhttpntls",
+     "TCP TLS": "tcptls", "TCP": "tcpntls", "KCP TLS": "kcp", "KCP": "kcp",
+     "REALITY": "reality", "REALITY udp443": "reality_udp443", "SlowDNS": "slowdns"} as $key
+    | [inputs | capture("^(?<k>[^|]+)\\|(?<v>.*)$")?
+       | {($key[.k | sub(" \\(.*$"; "")] // .k): .v}] | add // {}')
   jq -c --arg proto "$proto" --arg path "$(xr_ws_path "$proto")" --arg word "$(xr_path_word "$proto")" \
+    --arg up "$(xr_hu_path "$proto")" --arg gs "$(xr_grpc_service "$proto")" --arg xp "$(xr_xhttp_path "$proto")" \
+    --arg kcp "$kcp" \
     --argjson l "$links" --arg sni "$(xr_reality_sni_list)" --arg pbk "$(xr_reality_get PUBLIC_KEY)" \
     --arg sid "$(xr_reality_get SHORT_ID)" --arg ssm "$XR_SS_METHOD" --argjson gb "$XR_GB" '
     (if $proto == "vmess" or $proto == "vless" then {uuid: .secret}
      else {uuid: .secret, password: .secret} end) as $id |
+    ($proto == "shadowsocks") as $ss |
     del(.secret) + $id + {
       protocol: $proto,
       kuota: ((.quota_bytes / $gb) | floor),
       used: (.used_bytes / $gb * 100 | floor / 100 | tostring + " GB"),
       port: {tls: "443, 447, 8443, 2083", none: "80, 8080, 2082, 8880", any: "80, 443",
-             reality: (if $proto == "shadowsocks" then "" else "443" end),
-             slowdns: (if $proto == "shadowsocks" then "" else "53" end)},
-      path: {stn: $path, multi: "any path containing \"\($word)\"", grpc: "", up: ""},
-      link: ({tls: "", none: "", grpc: "", uptls: "", upntls: "", reality: "", slowdns: ""} + $l)
+             grpc: (if $ss then "" else "443, 447, 8443, 2083 (h2c: 80, 8080, 2082, 8880)" end),
+             xhttp: (if $ss then "" else "443, 447, 8443, 2083, 80, 8080, 2082, 8880" end),
+             tcp: (if $proto == "vless" or $proto == "trojan" then "443, 447, 8443, 2083, 80, 8080, 2082, 8880" else "" end),
+             kcp: $kcp,
+             reality: (if $ss then "" else "443" end),
+             slowdns: (if $ss then "" else "53" end)},
+      path: {stn: $path, multi: "any path containing \"\($word)\"", grpc: $gs, up: $up, xhttp: $xp},
+      link: ({tls: "", none: "", uptls: "", upntls: "", grpc: "", grpcntls: "", xhttptls: "", xhttpntls: "",
+              tcptls: "", tcpntls: "", kcp: "", reality: "", reality_udp443: "", slowdns: ""} + $l)
     }
-    + (if $proto == "shadowsocks" then {method: $ssm}
+    + (if $ss then {method: $ssm}
        else {reality: {sni: $sni, publickey: $pbk, shortid: $sid,
-                       flow: (if $proto == "vless" then "xtls-rprx-vision" else "" end)}} end)
+                       flow: (if $proto == "vless" then "xtls-rprx-vision" else "" end),
+                       flow_udp443: (if $proto == "vless" then "xtls-rprx-vision-udp443" else "" end)}} end)
   ' <<<"$b"
 }
 
@@ -187,6 +201,23 @@ nz_json() {
       kuota: ((.quota_bytes / $gb) | floor),
       used: (.used_bytes / $gb * 100 | floor / 100 | tostring + " GB"),
       port: {tcp: $tcp, ssl: $ssl}
+    }' <<<"$b"
+}
+
+# The client config is the account: it holds the client's private key.
+wg_json() {
+  local user="$1" b conf
+  b=$(base_json "$WG_PROTO" "$user") || return 1
+  conf=$(wg_client_conf "$user") || return 1
+  jq -c --arg conf "$conf" --arg ep "$(wg_endpoint_host):$(wg_port)" --arg port "$(wg_port)" \
+     --arg pub "$(wg_server_pub)" --arg addr "$(sed -n 's/^Address = //p' <<<"$conf")" \
+     --arg dns "$WG_DNS" --argjson gb "$WG_GB" '
+    del(.secret) + {
+      protocol: "wireguard",
+      kuota: ((.quota_bytes / $gb) | floor),
+      used: (.used_bytes / $gb * 100 | floor / 100 | tostring + " GB"),
+      port: {udp: $port},
+      wireguard: {endpoint: $ep, address: $addr, dns: $dns, server_publickey: $pub, config: $conf}
     }' <<<"$b"
 }
 
@@ -431,12 +462,73 @@ case "$act" in
     reply 200 "quota changed" "$(jq -c --arg u "${A[1]}" '{username: $u} + .' <<<"$d")"
     ;;
 
+  # ---------------- WIREGUARD ----------------
+  wg-create)    # USER DAYS GB
+    need_wg; need_user "${A[1]}"; need_days "${A[2]}"; need_gb "${A[3]:-0}"
+    days=$(( 10#${A[2]} ))
+    run_lib wg_create_at "$WG_PROTO" "${A[1]}" 1 "$(( $(date +%s) + days * 86400 ))" \
+      "days=${days} quota=$(( 10#${A[3]:-0} ))GB" "${A[3]:-0}"
+    answer 200 "account created" wg_json "${A[1]}"
+    ;;
+  wg-trial)     # DURATION GB
+    need_wg; need_trial "${A[1]}"; need_gb "${A[2]:-0}"
+    for _ in 1 2 3 4 5; do
+      user="trial$(gen_pass 6)"
+      wg_user_taken "$user" || break
+    done
+    run_lib wg_create_at "$WG_PROTO" "$user" 1 "$(( $(date +%s) + SECS ))" "trial ${A[1]}" "${A[2]:-0}"
+    answer 200 "trial account created" wg_json "$user"
+    ;;
+  wg-get)       # USER
+    need_user "${A[1]}"
+    answer 200 "account found" wg_json "${A[1]}"
+    ;;
+  wg-delete)    # USER
+    need_user "${A[1]}"
+    run_lib wg_delete "$WG_PROTO" "${A[1]}"
+    reply 200 "account deleted" "$(jq -nc --arg u "${A[1]}" '{username: $u}')"
+    ;;
+  wg-renew)     # USER DAYS [GB]
+    need_user "${A[1]}"; need_days "${A[2]}"
+    [[ -z "${A[3]:-}" ]] || need_gb "${A[3]}"
+    run_lib wg_renew "$WG_PROTO" "${A[1]}" "${A[2]}" "${A[3]:-}"
+    new=$(grep -E '^[0-9]+$' <<<"$OUT" | tail -1); [[ -n "$new" ]] || fail 500 "renewal result unknown"
+    answer 200 "account renewed" renew_json "$WG_PROTO" "${A[1]}" "$new"
+    ;;
+  wg-lock)      # USER
+    need_user "${A[1]}"
+    run_lib wg_lock "$WG_PROTO" "${A[1]}"
+    answer 200 "account locked" status_json "$WG_PROTO" "${A[1]}"
+    ;;
+  wg-unlock)    # USER
+    need_user "${A[1]}"
+    run_lib wg_unlock "$WG_PROTO" "${A[1]}"
+    answer 200 "account unlocked" status_json "$WG_PROTO" "${A[1]}"
+    ;;
+  wg-rekey)     # USER
+    need_user "${A[1]}"
+    run_lib wg_rekey "$WG_PROTO" "${A[1]}"
+    answer 200 "new keys made" wg_json "${A[1]}"
+    ;;
+  wg-quota)     # USER|* GB yes|no
+    [[ "${A[1]}" == "*" ]] || need_user "${A[1]}"; need_gb "${A[2]}"
+    [[ "${A[3]:-}" == yes || "${A[3]:-}" == no ]] || fail 400 "reset_bw must be \"yes\" or \"no\""
+    run_lib wg_set_quota "$WG_PROTO" "${A[1]}" "${A[2]}" "${A[3]}"
+    d=$(jq -nc --arg n "${A[2]}" --arg r "${A[3]}" '{kuota: ($n | tonumber), reset_bw: $r}')
+    if [[ "${A[1]}" == "*" ]]; then
+      reply 200 "quota changed for every WireGuard account" "$d"
+    fi
+    reply 200 "quota changed" "$(jq -c --arg u "${A[1]}" '{username: $u} + .' <<<"$d")"
+    ;;
+
   # ---------------- SERVER ----------------
   info)
     j=$(jq -nc --arg d "$(get_domain)" --arg ip "$(get_ip)" --argjson g "$(geo)" \
-          --arg x "$(xr_installed && echo 1)" --arg n "$(nz_installed && echo 1)" --arg tz "$(date +%Z)" '
+          --arg x "$(xr_installed && echo 1)" --arg n "$(nz_installed && echo 1)" \
+          --arg w "$(wg_installed && echo 1)" --arg tz "$(date +%Z)" '
           {hostname: $d, ip: $ip, ISP: $g.isp, CITY: $g.city, region: $g.region, country: $g.country,
-           timezone: $tz, services: {ssh: true, xray: ($x == "1"), noobzvpn: ($n == "1")}}') || fail 500 "internal error"
+           timezone: $tz, services: {ssh: true, xray: ($x == "1"), noobzvpn: ($n == "1"),
+                                     wireguard: ($w == "1")}}') || fail 500 "internal error"
     reply 200 "server info" "$j"
     ;;
   *)

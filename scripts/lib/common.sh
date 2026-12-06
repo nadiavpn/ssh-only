@@ -215,11 +215,27 @@ _tg_retry_after() {
   [[ "$n" =~ ^[0-9]+$ ]] && echo "$n" || echo 2
 }
 
+# Telegram refuses a message over 4096 characters. A longer one (an Xray
+# account with a link per transport) goes out in parts, split between lines:
+# every line of these messages closes the HTML tags it opens.
 tg_send() {
-  local text="$1" resp
+  local text="$1" chunk="" line rc=0
   tg_is_configured || return 1
   text=${text//%0A/$'\n'}
+  if (( ${#text} <= 3800 )); then _tg_send_one "$text"; return; fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ -n "$chunk" ]] && (( ${#chunk} + ${#line} + 1 > 3800 )); then
+      _tg_send_one "$chunk" || rc=1
+      chunk=""
+    fi
+    chunk+="${line}"$'\n'
+  done <<<"$text"
+  if [[ -n "$chunk" ]]; then _tg_send_one "$chunk" || rc=1; fi
+  return "$rc"
+}
 
+_tg_send_one() {
+  local text="$1" resp
   resp=$(_tg_raw "$text" "HTML")
   if [[ "$resp" == *'"error_code":429'* ]]; then
     sleep "$(_tg_retry_after "$resp")"

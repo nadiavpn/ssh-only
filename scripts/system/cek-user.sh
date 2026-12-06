@@ -7,6 +7,7 @@
 # ========================================================
 . /usr/local/sbin/lib/xray.sh
 . /usr/local/sbin/lib/noobz.sh
+. /usr/local/sbin/lib/wg.sh
 
 db_init
 domain=$(get_domain)
@@ -33,6 +34,8 @@ while IFS='|' read -r proto secret iplim qb exp status; do
     xr_print_cli "$proto" "$user" "$secret" "$iplim" "$exp" "$(xr_label "$proto" | tr a-z A-Z) ACCOUNT ($status)"
   elif nz_proto_ok "$proto"; then
     nz_print_cli "$user" "$secret" "$iplim" "$exp" "NOOBZVPN ACCOUNT ($status)" "$(( ${qb:-0} / NZ_GB ))"
+  elif wg_proto_ok "$proto"; then
+    wg_print_cli "$user" "$exp" "WIREGUARD ACCOUNT ($status)" "$(( ${qb:-0} / WG_GB ))"
   fi
 done < <(db_query "SELECT protocol, secret, limit_ip, quota_bytes,
                           datetime(expired_at,'unixepoch','localtime'), status

@@ -10,5 +10,8 @@
 require_root
 db_init
 xr_installed || { echo "Xray is not installed (menu -> Xray Settings -> Install)."; exit 0; }
+# Asked by hand (or by an update): try again a config Xray once failed
+# to start with (lib/xray.sh), e.g. after freeing the port it wanted.
+rm -f "$XR_FAILED"
 xr_sync || exit 1
 exit 0

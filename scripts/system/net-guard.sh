@@ -8,7 +8,9 @@
 # ========================================================
 # The ssh-ws engine opens its REST API (8081) and UDPGW (7300) on every
 # interface. UDPGW is only meant for clients inside an SSH tunnel (they reach
-# it as 127.0.0.1:7300), so it is dropped from anything but loopback.
+# it as 127.0.0.1:7300), so it is dropped from anything but loopback. The
+# BadVPN instances on 7100 and 7200 (udpgw-setup) listen on loopback only;
+# they are listed too, in case one is ever bound wider.
 #
 # The API can list customers with their passwords, create or delete accounts
 # and disconnect sessions. It asks for a key from other addresses but answers
@@ -40,8 +42,14 @@ UNIT="/etc/systemd/system/net-guard.service"
 SELF="/usr/local/sbin/net-guard"
 # 81: nginx behind HAProxy (it expects the PROXY protocol, so a direct
 # client only gets errors; HAProxy reaches it over loopback).
-LOCAL_TCP_PORTS="81, 8081, 7300"
+LOCAL_TCP_PORTS="81, 8081, 7100, 7200, 7300"
 API_PORT=8081
+# Loopback ports that take the client's address from the connection itself
+# (PROXY protocol, X-Forwarded-For): HAProxy's internal frontends and Xray's
+# inbounds (lib/xray.sh). Only HAProxy and Xray may connect to them. A
+# customer's SSH port forward runs as the customer and could otherwise
+# claim any address there (the API's allowed IPs, Xray's Limit IP).
+PROXY_PORTS="10001-10007, 10011-10013, 10031-10033, 10041-10043, 10080, 10082, 10443, 10444"
 NFT_DROPIN="/etc/systemd/system/nftables.service.d/ssh-only-net-guard.conf"
 
 [[ $EUID -eq 0 ]] || { err "Run as root."; exit 1; }
@@ -72,8 +80,20 @@ slowdns_redirect() {
   echo "    udp dport ${p2} redirect to :${p1}"
 }
 
+# The numeric ids of the users allowed on PROXY_PORTS, comma-separated:
+# root (an older HAProxy config without "user haproxy" runs it as root, and
+# root can do anything anyway), HAProxy's and Xray's users.
+proxy_uids() {
+  local u ids=(0)
+  for u in haproxy xray; do
+    id -u "$u" >/dev/null 2>&1 && ids+=("$(id -u "$u")")
+  done
+  local IFS=,; echo "${ids[*]}"
+}
+
 ruleset() {
-  local v4 v6 redir
+  local v4 v6 redir uids
+  uids=$(proxy_uids)
   v4=$(api_allow 4 | paste -sd, -)
   v6=$(api_allow 6 | paste -sd, -)
   redir=$(slowdns_redirect)
@@ -93,6 +113,7 @@ ruleset() {
   echo "  chain output {"
   echo "    type filter hook output priority filter - 10; policy accept;"
   echo "    oifname \"lo\" tcp dport ${API_PORT} reject with tcp reset"
+  [[ -n "$uids" ]] && echo "    oifname \"lo\" tcp dport { ${PROXY_PORTS} } meta skuid != { ${uids} } reject with tcp reset"
   echo "  }"
   if [[ -n "$redir" ]]; then
     echo "  chain prerouting {"
@@ -132,7 +153,7 @@ ExecStopPost=-${SELF}
 EOF
   cat >"$UNIT" <<EOF
 [Unit]
-Description=Nadia VPN SSH Only: keep the API (8081) closed and UDPGW (7300) local
+Description=Nadia VPN SSH Only: keep the API (8081) closed and UDPGW (7100-7300) local
 Wants=network-pre.target
 After=network-pre.target
 
@@ -157,7 +178,7 @@ case "${1:-apply}" in
   check)     have_nft || { err "nft not found."; exit 1; }
              tmp=$(mktemp); ruleset | tee "$tmp"; nft -c -f "$tmp"; rc=$?; rm -f "$tmp"; exit $rc ;;
   install)   if install_unit && systemctl is-active --quiet net-guard.service; then
-               ok "net-guard active: API 8081 closed, UDPGW 7300 reachable from this server only."
+               ok "net-guard active: API 8081 closed, UDPGW 7100/7200/7300 reachable from this server only."
              else
                err "net-guard did not start: journalctl -u net-guard -n 20"; exit 1
              fi ;;

@@ -335,7 +335,7 @@ EXEC_SOCK = os.environ.get("NADIA_API_EXEC", "/run/nadia-api-exec.sock")
 ASSETS = os.environ.get("NADIA_API_ASSETS", "/usr/local/share/nadia-api/swagger-ui")
 LISTEN = os.environ.get("NADIA_API_LISTEN", "")  # a Unix socket path, for tests
 CLIENT_HEADER = "X-Nadia-Client"
-VERSION = "1.1"
+VERSION = "1.2"
 MAX_BODY = 16384
 EXEC_TIMEOUT = 150
 FAIL_LIMIT, FAIL_WINDOW = 20, 600          # bad tokens per IP, seconds
@@ -701,6 +701,67 @@ def build_routes():
           body="models.BWAllStyle", ok="models.FeaturesChangeStyle")(
         lambda pp, b: ["nz-quota", "*", kuota(get(b, "kuota")), reset_bw(get(b, "reset_bw"))])
 
+    # ---- WireGuard: one key pair per account (one device); the answer
+    # holds the whole client config. Quota like Xray.
+    wuser = {"username": "Username"}
+    route("POST", "/vps/wireguard", "Create Account", "Create WireGuard account",
+          "Creates a WireGuard account. `expired` = days, `kuota` = GB (0 = "
+          "unlimited). `data.wireguard.config` is the client config (it holds "
+          "the client's private key): give it to the customer as a file or a QR code.",
+          body="models.WgInput", ok="models.Create_wg")(
+        lambda pp, b: ["wg-create", user(get(b, "username")), days(get(b, "expired")),
+                       kuota(get(b, "kuota", False) if get(b, "kuota", False) is not None else 0)])
+    route("POST", "/vps/trialwireguard", "Trial Account", "Create WireGuard trial account",
+          "A trial account with a random username. `timelimit`: 30m, 2h, 1d "
+          "(at most 7d). Optional `kuota` in GB (default 0 = unlimited).",
+          body="models.TrialAccount", ok="models.Create_wg")(
+        lambda pp, b: ["wg-trial", timelimit(get(b, "timelimit")),
+                       kuota(get(b, "kuota", False) if get(b, "kuota", False) is not None else 0)])
+    route("GET", "/vps/checkconfigwireguard/{username}", "Check Account", "Check WireGuard account",
+          "The account with its client config, expiry, traffic used and status "
+          "(`active`, `locked`, `quota`, `expired`).",
+          params=wuser, ok="models.Create_wg")(
+        lambda pp, b: ["wg-get", user(pp["username"])])
+    route("DELETE", "/vps/deletewireguard/{username}", "Delete Account", "Delete WireGuard account",
+          "Deletes the account; its config stops working at once.", params=wuser)(
+        lambda pp, b: ["wg-delete", user(pp["username"])])
+    route("PATCH", "/vps/renewwireguard/{username}/{expired}", "Renew Account",
+          "Renew WireGuard account",
+          "Adds `expired` days (from the current expiry, or from now if it has "
+          "passed). The traffic used is reset; send `kuota` (GB) in the body to "
+          "change the quota too. An account locked with the lock endpoint stays locked.",
+          body="models.RenewAccountInput", body_required=False,
+          params={"username": "Username", "expired": "Days to add (1-3650)"},
+          ok="models.RenewAccountStyle")(
+        lambda pp, b: ["wg-renew", user(pp["username"]), days(pp["expired"])]
+        + ([kuota(get(b, "kuota"))] if get(b, "kuota", False) is not None else []))
+    route("PATCH", "/vps/lockwireguard/{username}", "Lock Account", "Lock WireGuard account",
+          "The account stops working until it is unlocked.",
+          params=wuser, ok="models.LockandUnlocked")(
+        lambda pp, b: ["wg-lock", user(pp["username"])])
+    route("PATCH", "/vps/unlockwireguard/{username}", "Unlock Account", "Unlock WireGuard account",
+          "Lifts a lock (a quota lock comes back within a minute unless the "
+          "quota is raised or the usage reset).",
+          params=wuser, ok="models.LockandUnlocked")(
+        lambda pp, b: ["wg-unlock", user(pp["username"])])
+    route("PATCH", "/vps/rekeywireguard/{username}", "Modify Account", "New WireGuard keys",
+          "New keys for the account (a leaked or shared config): the old config "
+          "stops working at once. The answer holds the new config.",
+          params=wuser, ok="models.Create_wg")(
+        lambda pp, b: ["wg-rekey", user(pp["username"])])
+    route("POST", "/vps/changelimbwwireguard", "Change Quota", "Change WireGuard quota",
+          "`kuota` in GB (0 = unlimited). `reset_bw`: \"yes\" sets the traffic "
+          "used back to 0. An account locked for its quota is unlocked when it is "
+          "under the new quota.",
+          body="models.BWStyle", ok="models.FeaturesChangeStyle")(
+        lambda pp, b: ["wg-quota", user(get(b, "username")), kuota(get(b, "kuota")),
+                       reset_bw(get(b, "reset_bw"))])
+    route("POST", "/vps/changelimbwallwireguard", "Change Quota",
+          "Change quota of every WireGuard account",
+          "`kuota` in GB (0 = unlimited). `reset_bw`: \"yes\" sets the traffic used back to 0.",
+          body="models.BWAllStyle", ok="models.FeaturesChangeStyle")(
+        lambda pp, b: ["wg-quota", "*", kuota(get(b, "kuota")), reset_bw(get(b, "reset_bw"))])
+
 
 build_routes()
 
@@ -762,11 +823,16 @@ DEFINITIONS = {
                           "message": S(ex="account created"),
                           "ip_address": S(ex="203.0.113.10", desc="the caller's IP as this server sees it")}),
     "models.Port": model({"tls": S(ex="443, 447, 8443, 2083"), "none": S(ex="80, 8080, 2082, 8880"),
-                          "any": S(ex="80, 443"), "reality": S(ex="443"), "slowdns": S(ex="53")}),
+                          "any": S(ex="80, 443"),
+                          "grpc": S(ex="443, 447, 8443, 2083 (h2c: 80, 8080, 2082, 8880)"),
+                          "xhttp": S(ex="443, 447, 8443, 2083, 80, 8080, 2082, 8880"),
+                          "tcp": S(ex="443, 447, 8443, 2083, 80, 8080, 2082, 8880"),
+                          "kcp": S(ex="udp 7102"), "reality": S(ex="443"), "slowdns": S(ex="53")}),
     "models.Path": model({"stn": S(ex="/vless"), "multi": S(ex='any path containing "vless"'),
-                          "grpc": S(ex=""), "up": S(ex="")}),
-    "models.Link": model({"tls": S(), "none": S(), "reality": S(), "slowdns": S(),
-                          "grpc": S(ex=""), "uptls": S(ex=""), "upntls": S(ex="")}),
+                          "grpc": S(ex="vless-grpc"), "up": S(ex="/vless-up"), "xhttp": S(ex="/vless-xhttp")}),
+    "models.Link": model({"tls": S(), "none": S(), "uptls": S(), "upntls": S(), "grpc": S(), "grpcntls": S(),
+                          "xhttptls": S(), "xhttpntls": S(), "tcptls": S(), "tcpntls": S(), "kcp": S(),
+                          "reality": S(), "reality_udp443": S(), "slowdns": S()}),
     "models.Data": model({
         "hostname": S(ex="vpn.example.com"), "ip": S(ex="203.0.113.1"),
         "ISP": S(ex="Example ISP"), "CITY": S(ex="Jakarta"),
@@ -780,7 +846,8 @@ DEFINITIONS = {
         "used": S(ex="1.25 GB"), "quota_bytes": S("integer"), "used_bytes": S("integer"),
         "status": S(ex="active", desc="active, locked, quota, iplimit or expired"),
         "port": S(ref="models.Port"), "path": S(ref="models.Path"), "link": S(ref="models.Link"),
-        "reality": model({"sni": S(), "publickey": S(), "shortid": S(), "flow": S()})}),
+        "reality": model({"sni": S(), "publickey": S(), "shortid": S(), "flow": S(ex="xtls-rprx-vision"),
+                          "flow_udp443": S(ex="xtls-rprx-vision-udp443")})}),
     "models.SshData": model({
         "hostname": S(ex="vpn.example.com"), "ip": S(ex="203.0.113.1"),
         "ISP": S(ex="Example ISP"), "CITY": S(ex="Jakarta"),
@@ -811,6 +878,26 @@ DEFINITIONS = {
         "status": S(ex="active", desc="active, locked, quota, iplimit or expired"),
         "port": model({"tcp": S(ex="2086"), "ssl": S(ex="2087")})}),
     "models.Create_noobz": model({"meta": S(ref="models.Meta"), "data": S(ref="models.NoobzData")}),
+    "models.WgInput": model({
+        "username": S(ex="budi01", desc="3-32 characters: letters, numbers, _"),
+        "expired": S("integer", 30, "days"),
+        "kuota": S("integer", 100, "optional: GB, 0 = unlimited")},
+        ["username", "expired"]),
+    "models.WgData": model({
+        "hostname": S(ex="vpn.example.com"), "ip": S(ex="203.0.113.1"),
+        "ISP": S(ex="Example ISP"), "CITY": S(ex="Jakarta"),
+        "protocol": S(ex="wireguard"), "username": S(ex="budi01"),
+        "expired": S(ex="2027-01-05"), "time": S(ex="14:30:00"), "timezone": S(ex="WIB"),
+        "expired_at": S("integer", 1799999999), "created_at": S("integer"),
+        "limitip": S("integer", 1, "always 1: one key is one device"),
+        "kuota": S("integer", 100, "GB, 0 = unlimited"),
+        "used": S(ex="1.25 GB"), "quota_bytes": S("integer"), "used_bytes": S("integer"),
+        "status": S(ex="active", desc="active, locked, quota or expired"),
+        "port": model({"udp": S(ex="51820")}),
+        "wireguard": model({"endpoint": S(ex="vpn.example.com:51820"), "address": S(ex="10.66.0.2/32"),
+                            "dns": S(ex="1.1.1.1, 8.8.8.8"), "server_publickey": S(),
+                            "config": S(desc="the client config file (holds the client's private key)")})}),
+    "models.Create_wg": model({"meta": S(ref="models.Meta"), "data": S(ref="models.WgData")}),
     "models.Create_xray": model({"meta": S(ref="models.Meta"), "data": S(ref="models.Data")}),
     "models.SshVpnStyle": model({"meta": S(ref="models.Meta"), "data": S(ref="models.SshData")}),
     "models.Response": model({"meta": S(ref="models.Meta"), "data": S("object")}),
@@ -843,8 +930,9 @@ secret. Base URL: `https://<this host>/vps/` (or `http://`).
 
 **Units.** `expired` = days, `kuota` = GB, `limitip` = devices at once;
 0 means unlimited for `kuota` and `limitip`. Dates are in the server's time zone.
-The traffic quota applies to VMess, VLESS, Trojan, Shadowsocks and NoobzVPN;
-it is checked every minute. NoobzVPN usernames are 3-16 characters.
+The traffic quota applies to VMess, VLESS, Trojan, Shadowsocks, NoobzVPN and
+WireGuard; it is checked every minute. NoobzVPN usernames are 3-16 characters.
+A WireGuard account is one device (one key pair); its answer holds the client config.
 """
 
 

@@ -51,10 +51,14 @@ diag() {
   check_unit nginx Nginx
   check_unit haproxy HAProxy
   check_unit slowdns SlowDNS
-  check_unit badvpn "BadVPN UDPGW"
+  check_unit badvpn@7100 "BadVPN 7100"
+  check_unit badvpn@7200 "BadVPN 7200"
+  systemctl is-enabled --quiet badvpn@7300 2>/dev/null && check_unit badvpn@7300 "BadVPN 7300"
   check_unit zivpn "UDP Custom"
+  [[ -f /etc/systemd/system/nadia-wg.service ]] && check_unit nadia-wg "WireGuard"
   check_unit openvpn-server@server-tcp-1194 "OpenVPN TCP"
   check_unit openvpn-server@server-udp-25000 "OpenVPN UDP"
+  [[ -f /etc/systemd/system/nadia-ovpn-net.service ]] && check_unit nadia-ovpn-net "OpenVPN NAT"
   check_unit squid "Squid Proxy"
   ui_rule
 
@@ -83,7 +87,9 @@ diag() {
   check_port tcp 8081 "API ssh-ws"
   check_port udp 53 SlowDNS
   check_port udp 5300 "SlowDNS 5300"
-  check_port tcp 7300 "BadVPN UDPGW"
+  check_port tcp 7100 "UDPGW 7100"
+  check_port tcp 7200 "UDPGW 7200"
+  check_port tcp 7300 "UDPGW 7300"
   check_port tcp 1194 "OpenVPN TCP"
   check_port udp 25000 "OpenVPN UDP"
   check_port tcp 3128 "Squid Proxy"

@@ -113,6 +113,9 @@ resxray=""
 # NoobzVPN too (menu 18).
 resnz=""
 [[ -f /etc/systemd/system/noobzvpns.service ]] && resnz=$(svc_badge noobzvpns)
+# And WireGuard (menu 19).
+reswg=""
+[[ -f /etc/systemd/system/nadia-wg.service ]] && reswg=$(svc_badge nadia-wg)
 xr_count() { local n; n=$(db_query "SELECT COUNT(*) FROM accounts WHERE protocol='$1' AND status='active';" 2>/dev/null); echo "${n:-0}"; }
 resdb=$(svc_badge dropbear)
 # HAProxy listening on 443 is what clients actually use for TLS; the unit can
@@ -200,6 +203,14 @@ draw_landscape() {
   [[ -f /etc/systemd/system/nadia-api.socket ]] && api=$(dot nadia-api.socket "Web API")
   nz="${YELLOW}●${NC} Noobz (off)"
   [[ -n "$resnz" ]] && nz=$(dot noobzvpns "NoobzVPN")
+  wgd="${YELLOW}●${NC} WG (off)"
+  [[ -n "$reswg" ]] && wgd=$(dot nadia-wg "WireGuard")
+  # UDPGW: every port served (by BadVPN or ssh-ws) is green.
+  local udpgw_n=0 p
+  for p in 7100 7200 7300; do ss -ltnH "sport = :${p}" 2>/dev/null | grep -q . && udpgw_n=$((udpgw_n + 1)); done
+  if (( udpgw_n == 3 )); then ugw="${GREEN}●${NC} UDPGW"
+  elif (( udpgw_n > 0 )); then ugw="${YELLOW}●${NC} UDPGW"
+  else ugw="${RED}●${NC} UDPGW"; fi
 
   clear
   bar "╭" "╮"
@@ -210,10 +221,11 @@ draw_landscape() {
   row $c1 "$(kv Domain "${GREEN}${DOMAIN}${NC}")" $c2 "$(kv Uptime "$up")"
   bar "├" "┤" "${c1}:┴"
   row $BOX_IN "$(kv Traffic "${ttoday} today  •  ${tyest} yesterday  •  ${tmon} month")"
-  row $BOX_IN "$(kv Account "SSH ${GREEN}${ssh1}${NC}  •  VMess ${GREEN}$(xr_count vmess)${NC}  •  VLESS ${GREEN}$(xr_count vless)${NC}  •  Trojan ${GREEN}$(xr_count trojan)${NC}  •  SS ${GREEN}$(xr_count shadowsocks)${NC}  •  Noobz ${GREEN}$(xr_count noobzvpn)${NC}")"
+  row $BOX_IN "$(kv Account "SSH ${GREEN}${ssh1}${NC} • VMess ${GREEN}$(xr_count vmess)${NC} • VLESS ${GREEN}$(xr_count vless)${NC} • Trojan ${GREEN}$(xr_count trojan)${NC} • SS ${GREEN}$(xr_count shadowsocks)${NC} • Noobz ${GREEN}$(xr_count noobzvpn)${NC} • WG ${GREEN}$(xr_count wireguard)${NC}")"
   bar "├" "┤"
   row $BOX_IN " $(fit "$s1" 14) $(fit "$(dot dropbear Dropbear)" 14) $(fit "$(dot nginx Nginx)" 14) $(fit "$s2" 14) $(fit "$(dot openvpn-server@server-tcp-1194 OpenVPN)" 14)"
   row $BOX_IN " $(fit "$(dot slowdns SlowDNS)" 14) $(fit "$(dot zivpn ZiVPN)" 14) $(fit "$xr" 14) $(fit "$nz" 14) $(fit "$api" 14)"
+  row $BOX_IN " $(fit "$wgd" 14) $(fit "$ugw" 14)"
   bar "├" "┤" "${m1}:┬" "$(( m1 + 1 + m2 )):┬"
   row $m1 "$(head3 "ACCOUNTS")"               $m2 "$(head3 "XRAY")"                 $m3 "$(head3 "SERVER")"
   row $m1 "$(opt 1 "SSH • UDP • SlowDNS")"    $m2 "$(opt 12 "VMess")"               $m3 "$(opt 5 "System Menu")"
@@ -221,6 +233,7 @@ draw_landscape() {
   row $m1 "$(opt 3 "Account Cleaner")"        $m2 "$(opt 14 "Trojan")"              $m3 "$(opt 7 "Dropbear Manager")"
   row $m1 "$(opt 4 "User Checker")"           $m2 "$(opt 15 "Shadowsocks")"         $m3 "$(opt 8 "Domain & Cert")"
   row $m1 "$(opt 18 "NoobzVPN")"             $m2 "$(opt 16 "Xray Settings")"       $m3 "$(opt 17 "Website API")"
+  row $m1 "$(opt 19 "WireGuard")"            $m2 ""                                $m3 ""
   bar "├" "┤" "${m1}:┴" "$(( m1 + 1 + m2 )):┴"
   row $BOX_IN "$(opt 9 "SlowDNS")  $(opt 11 "ZiVPN")  $(opt 00 "Banner")  $(opt 10 "Update")  $(opt x "Exit")"
   bar "╰" "╯"
@@ -243,6 +256,7 @@ draw_portrait() {
       "Xray" "$(xr_count vmess)" "$(xr_count vless)" "$(xr_count trojan)" "$(xr_count shadowsocks)"
   fi
   [[ -n "$resnz" ]] && printf " ${WHITE}%-12s${NC} ${CYAN}:${NC} ${GREEN}%s${NC} active\n" "NoobzVPN" "$(xr_count noobzvpn)"
+  [[ -n "$reswg" ]] && printf " ${WHITE}%-12s${NC} ${CYAN}:${NC} ${GREEN}%s${NC} active\n" "WireGuard" "$(xr_count wireguard)"
   ui_rule
   # One service per line: the labels are already indented by lib/common.sh, so
   # they line up under the header like every other value on this screen.
@@ -257,6 +271,7 @@ draw_portrait() {
   ui_status "UDP ZiVPN" "$resudp"
   [[ -n "$resxray" ]] && ui_status "Xray" "$resxray"
   [[ -n "$resnz" ]] && ui_status "NoobzVPN" "$resnz"
+  [[ -n "$reswg" ]] && ui_status "WireGuard" "$reswg"
   ui_rule
   ui_label "ACCOUNTS"
   ui_opt 1 "SSH • UDP • SlowDNS Panel"
@@ -264,6 +279,7 @@ draw_portrait() {
   ui_opt 3 "Account Cleaner"
   ui_opt 4 "User Checker"
   ui_opt 18 "NoobzVPN"
+  ui_opt 19 "WireGuard"
   ui_rule
   ui_label "XRAY (WS • REALITY • SLOWDNS)"
   ui_opt 12 "VMess"
@@ -325,6 +341,7 @@ case $mm in
 16) clear ; menu-xray settings ;;
 17) clear ; menu-api ;;
 18) clear ; menu-noobz ;;
+19) clear ; menu-wg ;;
 x|X) clear ; exit 0 ;;
 00) clear ; run_cc ; menu-banner ;;
 10) clear ; run_cc ; menu-update ;;

@@ -111,10 +111,17 @@ uc_set_listen() {
 
 # UDP ports other services here own, which a ZiVPN range must leave alone.
 # SlowDNS: 53 (bound) and 5300 (redirected to 53 by net-guard). OpenVPN UDP:
-# whatever its server config says (25000 by default).
+# whatever its server config says (25000 by default). Xray: its mKCP ports
+# (7101-7103), read from its config.
 uc_reserved_ports() {
   echo "53 SlowDNS"; echo "5300 SlowDNS"
   local f p
+  jq -r '.inbounds[]? | select(.streamSettings.network? == "kcp") | "\(.port) Xray-KCP"' \
+    /usr/local/etc/xray/config.json 2>/dev/null
+  if [[ -f /etc/systemd/system/nadia-wg.service ]]; then
+    p=$(grep -E '^PORT=[0-9]{1,5}$' /etc/ssh-only/wg.conf 2>/dev/null | tail -1 | cut -d= -f2)
+    echo "${p:-51820} WireGuard"
+  fi
   for f in /etc/openvpn/server/*.conf; do
     [[ -f "$f" ]] && grep -qE '^proto[[:space:]]+udp' "$f" || continue
     p=$(awk '$1=="port"{print $2; exit}' "$f")
@@ -193,7 +200,7 @@ uc_install() {
   sleep 1
   if uc_active; then
     ok "UDP Custom aktif di udp/:$(uc_port)."
-    warn "Port udp/53, 5300 (SlowDNS) dan 7300 (BadVPN) sudah dipakai layanan lain."
+    warn "Port udp/53, 5300 (SlowDNS) dan udp/7101-7103 (Xray KCP) sudah dipakai layanan lain."
     info "Kalau bentrok, ubah rentang di menu -> 4 (Set port / range)."
     if ! systemctl is-enabled zivpn >/dev/null 2>&1; then
       warn "Service jalan tapi TIDAK enabled: tidak akan hidup setelah reboot."

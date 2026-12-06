@@ -71,6 +71,50 @@ deploy_from_dir() {
   return 0
 }
 
+# What a new version needs besides its files; every step is safe to run
+# again and keeps customers connected (Xray restarts only when its config
+# changed). Run as "menu-update --post-update" by do_update, and by
+# expire-all once for a version installed by an older menu-update (which
+# did not know these steps). Records the commit it ran for.
+post_update() {
+  systemctl daemon-reload >/dev/null 2>&1
+  for t in autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer; do
+    systemctl is-active --quiet "$t" 2>/dev/null && systemctl restart "$t" >/dev/null 2>&1
+  done
+  # Security pieces that older installs lack. Both are idempotent and do not
+  # disconnect anyone. Dropbear is no longer restarted here: that dropped
+  # every connected WS/SSL/SlowDNS customer for a script update.
+  [[ -x /usr/local/sbin/net-guard ]] && /usr/local/sbin/net-guard install >/dev/null 2>&1
+  [[ -x /usr/local/sbin/cert-deploy && -d /etc/letsencrypt ]] && /usr/local/sbin/cert-deploy --hooks >/dev/null 2>&1
+  # The website API's server code lives inside api-setup: write the new one
+  # (nothing happens when the API is not installed).
+  [[ -x /usr/local/sbin/api-setup ]] && /usr/local/sbin/api-setup refresh >/dev/null 2>&1
+  # NoobzVPN, when installed: restarted only if its config or unit changed.
+  [[ -x /usr/local/sbin/noobz-setup ]] && /usr/local/sbin/noobz-setup refresh >/dev/null 2>&1
+  # OpenVPN customers' NAT and isolation (no restart while anyone is on it).
+  [[ -x /usr/local/sbin/ovpn-net ]] && /usr/local/sbin/ovpn-net install >/dev/null 2>&1
+  # Conntrack sized for a VPN server (raises only; nobody is disconnected).
+  [[ -x /usr/local/sbin/sys-tune ]] && /usr/local/sbin/sys-tune >/dev/null 2>&1
+  # Log size caps (hourly), journal caps, quiet per-minute jobs.
+  [[ -x /usr/local/sbin/fixlog ]] && /usr/local/sbin/fixlog --install >/dev/null 2>&1
+  # WireGuard, when installed: its unit and firewall table again; the
+  # interface stays up, so nobody is disconnected.
+  [[ -x /usr/local/sbin/wg-setup ]] && /usr/local/sbin/wg-setup refresh >/dev/null 2>&1
+  # UDPGW on 7100 and 7200 as well as 7300. Not where BadVPN was never
+  # built: that would install compilers here (menu -> install it by hand).
+  [[ -x /usr/local/sbin/udpgw-setup && -x /etc/badvpn/badvpn-udpgw ]] && /usr/local/sbin/udpgw-setup install >/dev/null 2>&1
+  # Xray, when installed: its config from the new version (new transports),
+  # then HAProxy's routes to them. xray-sync restarts Xray only when the
+  # config changed (the minute job would do it anyway); haproxy-cfg checks
+  # the new config and reloads HAProxy, which keeps every connection.
+  if [[ -f /usr/local/etc/xray/config.json && -x /usr/local/sbin/xray-sync ]]; then
+    /usr/local/sbin/xray-sync >/dev/null 2>&1 || warn "Xray config not rebuilt; run: xray-sync"
+    [[ -x /usr/local/sbin/haproxy-cfg ]] && { /usr/local/sbin/haproxy-cfg >/dev/null 2>&1 || warn "HAProxy config not rebuilt; run: haproxy-cfg"; }
+  fi
+  cp -f /etc/ssh-only/.commit /etc/ssh-only/.post-update 2>/dev/null
+  return 0
+}
+
 do_update() {
   local srcdir="" tmpdir="" sha=""
   clear
@@ -147,21 +191,14 @@ do_update() {
   [[ -n "$tmpdir" ]] && rm -rf "$tmpdir"
 
   ok "Management scripts updated (${sha:0:12})."
-  info "Restarting affected timers so changes take effect..."
-  systemctl daemon-reload >/dev/null 2>&1
-  for t in autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer; do
-    systemctl is-active --quiet "$t" 2>/dev/null && systemctl restart "$t" >/dev/null 2>&1
-  done
-  # Security pieces that older installs lack. Both are idempotent and do not
-  # disconnect anyone. Dropbear is no longer restarted here: that dropped
-  # every connected WS/SSL/SlowDNS customer for a script update.
-  [[ -x /usr/local/sbin/net-guard ]] && /usr/local/sbin/net-guard install >/dev/null 2>&1
-  [[ -x /usr/local/sbin/cert-deploy && -d /etc/letsencrypt ]] && /usr/local/sbin/cert-deploy --hooks >/dev/null 2>&1
-  # The website API's server code lives inside api-setup: write the new one
-  # (nothing happens when the API is not installed).
-  [[ -x /usr/local/sbin/api-setup ]] && /usr/local/sbin/api-setup refresh >/dev/null 2>&1
-  # NoobzVPN, when installed: restarted only if its config or unit changed.
-  [[ -x /usr/local/sbin/noobz-setup ]] && /usr/local/sbin/noobz-setup refresh >/dev/null 2>&1
+  info "Applying the new version (timers, firewall, Xray, HAProxy, ...)..."
+  # The new copy of this script: this running one is the old version, read
+  # into memory before the update, and would run the old steps.
+  if [[ -x /usr/local/sbin/menu-update ]]; then
+    /usr/local/sbin/menu-update --post-update
+  else
+    post_update
+  fi
   ok "Done."
   echo ""
   warn "Returning to the update menu to use the new version."
@@ -208,8 +245,9 @@ show_info() {
   ui_rule
   echo -e " ${WHITE}Updates replace the management scripts in /usr/local/sbin${NC}"
   echo -e " ${WHITE}and their libraries in /usr/local/sbin/lib.${NC}"
-  echo -e " ${YELLOW}They do NOT touch your accounts, database, certificates${NC}"
-  echo -e " ${YELLOW}or running services (nobody is disconnected).${NC}"
+  echo -e " ${YELLOW}They do NOT touch your accounts, database or certificates.${NC}"
+  echo -e " ${YELLOW}Xray restarts once when a new version changes its config${NC}"
+  echo -e " ${YELLOW}(its users reconnect); nobody else is disconnected.${NC}"
   ui_rule
   if [[ -f /etc/ssh-only/.update.log ]]; then
     echo -e " ${WHITE}Last updates:${NC}"
@@ -247,4 +285,8 @@ menu_update() {
   esac
 }
 
+if [[ "${1:-}" == "--post-update" ]]; then
+  post_update
+  exit 0
+fi
 menu_update

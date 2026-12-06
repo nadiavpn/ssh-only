@@ -11,12 +11,16 @@ ROWS=(
   "haproxy|HAProxy (entry)|80, 443"
   "nginx|Nginx (router)|81*"
   "dropbear|Dropbear SSH|90, 109, 143"
-  "ssh-ws|SSH WebSocket|8888"
+  "ssh-ws|SSH WebSocket|8888, udpgw 7300"
   "slowdns|SlowDNS (DNSTT)|53, 5300 udp"
-  "badvpn|BadVPN UDPGW|7300"
+  "badvpn@7100|BadVPN UDPGW|7100 local"
+  "badvpn@7200|BadVPN UDPGW|7200 local"
+  "badvpn@7300|BadVPN UDPGW|7300 local"
+  "badvpn|BadVPN UDPGW (old)|7300 local"
   "zivpn|UDP Custom (ziVPN)|udp"
   "xray|Xray core|80, 443 (via HAProxy)"
   "noobzvpns|NoobzVPN|2086, 2087 (default)"
+  "nadia-wg|WireGuard|udp 51820 (default)"
   "sshd|OpenSSH|22, 3303, 222, 2269, 777, 444, 555, 999"
   "ssh|OpenSSH (debian unit)|-"
   "openvpn-server@server-tcp-1194|OpenVPN TCP|1194"
@@ -24,7 +28,7 @@ ROWS=(
   "squid|Squid Proxy|3128"
   "vnstat|vnStat (bandwidth)|-"
   "rsyslog|rsyslog (auth.log)|-"
-  "net-guard|Net guard (nftables)|8081, 7300 local"
+  "net-guard|Net guard (nftables)|8081, 7100-7300 local"
   "autoexpire.timer|Auto-expire (timer)|-"
   "limit-ip-ssh.timer|SSH ip-limit (timer)|-"
   "backup.timer|Backup (timer)|-"
@@ -34,7 +38,7 @@ ROWS=(
 
 # nftables.service is not listed: this project does not use it, and
 # starting it runs /etc/nftables.conf's "flush ruleset", which deletes
-# net-guard's table (opening 8081/7300) and fail2ban's bans. net-guard is
+# net-guard's table (opening 8081/7100-7300) and fail2ban's bans. net-guard is
 # critical because stopping it removes those rules.
 is_critical() {
   case "$1" in
@@ -62,9 +66,15 @@ show_status() {
   IDX=()
   for row in "${ROWS[@]}"; do
     IFS='|' read -r unit label port <<< "$row"
+    # 7300 is usually served by ssh-ws (udpgw-setup then leaves
+    # badvpn@7300 disabled); the old single unit only on older installs.
+    case "$unit" in
+      badvpn@7300) systemctl is-enabled --quiet "$unit" 2>/dev/null || continue ;;
+      badvpn) [[ -f /etc/systemd/system/badvpn.service ]] || continue ;;
+    esac
     if ! unit_installed "$unit"; then
       case "$unit" in
-        autoexpire*|backup*|fixlog*|limit-ip-*|xray|noobzvpns) continue ;;
+        autoexpire*|backup*|fixlog*|limit-ip-*|xray|noobzvpns|nadia-wg) continue ;;
       esac
     fi
     ((i++))
