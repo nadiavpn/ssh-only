@@ -19,15 +19,19 @@
 #
 # Who is banned automatically: an address with MAX_TRIES failed passwords
 # within FIND_MIN minutes on OpenSSH or Dropbear, counting only attempts on
-# root and on names that are no customer's and never were (the names seen
-# are kept in ${NAMES}). A customer who mistypes the password, or whose app
-# keeps retrying an expired or deleted account, is never counted: customers
-# of one mobile operator often share one public address (CGNAT), and a ban
-# would cut all of them. Dropbear's "nonexistent user" lines name no user, so
-# they are not counted at all. The address is read from the end of a log
-# line, which the client cannot shape: the username before it can hold
-# spaces and a fake "from <someone else>". A second automatic ban within 24
-# hours lasts REPEAT_MIN; an unban forgets the earlier ones.
+# accounts that exist and are no customer's: root above all (the names of
+# customers, now and before, are kept in ${NAMES}). A customer who mistypes
+# the password or the username ("Budi" for "budi": no such account), or
+# whose app keeps retrying an expired or deleted account, is never counted:
+# customers of one mobile operator often share one public address (CGNAT).
+# Guesses at names that do not exist cannot succeed and are not counted
+# either. The address is read from the end of a log line, which the client
+# cannot shape: the username before it can hold spaces and a fake "from
+# <someone else>". IPv6 is counted and banned per /64 (one attacker holds a
+# whole /64). An automatic ban closes the SSH and Dropbear ports only, so
+# anyone else behind the same address keeps every other service; a manual
+# ban closes everything. A second automatic ban within 24 hours lasts
+# REPEAT_MIN; an unban forgets the earlier ones.
 # Root password logins that come from this server itself (Squid on 3128
 # passing CONNECT to port 22, a customer's SSH tunnel to 127.0.0.1:22) show
 # this server's address, which is never banned: OpenSSH refuses root
@@ -38,8 +42,9 @@
 # Never banned: loopback and private addresses, this server's own, the allow
 # list, the website API's allowed single addresses (not its networks: one
 # "0.0.0.0/0" there would switch every ban off), addresses root logged in
-# from (30 days) or is logged in from now (who), and Cloudflare (CDN
-# customers all come from its addresses). A ban or unban starts the count
+# from in the last 30 days (kept in ${ADMINS}: the journal holds less) or is
+# logged in from now (who), and Cloudflare (CDN customers all come from its
+# addresses). A ban or unban starts the count
 # again: the failures logged before it are not counted a second time. Customers behind HAProxy or ssh-ws reach Dropbear from
 # 127.0.0.1: their failures cannot be told apart and are not counted.
 #
@@ -61,6 +66,7 @@ HIST="${AS_ETC}/ip-ban.hist"      # ADDR EPOCH, one line per automatic ban (24 h
 ALLOW="${AS_ETC}/ip-ban.allow"    # an IP or CIDR per line
 NAMES="${AS_ETC}/ip-ban.names"    # every customer username seen (never counted)
 SINCE="${AS_ETC}/ip-ban.since"    # ADDR EPOCH: failures before it are not counted again
+ADMINS="${AS_ETC}/ip-ban.admins"  # ADDR EPOCH: root logins, kept 30 days
 TRUSTED="/run/ip-ban.trusted"     # admin addresses, rebuilt every 30 minutes
 LOCK="/run/ip-ban.lock"
 UNIT="/etc/systemd/system/nadia-ipban.service"
@@ -114,6 +120,7 @@ save_conf() {
 #   collapse       stdin: addresses/networks, junk ignored -> "4 NET" / "6 NET"
 #   filter FILE    stdin: "ADDR COUNT" -> the lines whose ADDR is a public
 #                  address outside every network listed in FILE
+#   events FILE SINCEFILE   see below; exact ADDR   no host bits set
 ipy() {
   python3 -I -c '
 import ipaddress, sys
@@ -163,6 +170,47 @@ elif mode == "overlap":
     with open(sys.argv[2]) as f:
         prot = [x for x in (parse(l.split("#")[0]) for l in f) if x is not None]
     sys.exit(0 if n is not None and any(n.version == x.version and n.overlaps(x) for x in prot) else 1)
+elif mode == "exact":
+    # exit 0 when argv[2] is an address, or a network with no host bits set
+    try:
+        ipaddress.ip_network(sys.argv[2].strip(), strict=True)
+    except ValueError:
+        sys.exit(1)
+elif mode == "events":
+    # stdin "ADDR EPOCH", one failed login each; argv[2] the protected list,
+    # argv[3] the SINCE file -> "KEY COUNT". KEY: an IPv4 address or an IPv6
+    # /64. Only public addresses, none in or overlapping a protected entry,
+    # and no failure from before the SINCE time of the key or the address.
+    with open(sys.argv[2]) as f:
+        prot = [n for n in (parse(l.split("#")[0]) for l in f) if n is not None]
+    since = {}
+    try:
+        with open(sys.argv[3]) as f:
+            for l in f:
+                p = l.split()
+                if len(p) == 2 and p[1].isdigit():
+                    since[p[0]] = int(p[1])
+    except OSError:
+        pass
+    cnt = {}
+    for l in sys.stdin:
+        p = l.split()
+        if len(p) != 2 or not p[1].isdigit():
+            continue
+        n = parse(p[0])
+        if n is None or n.prefixlen != n.max_prefixlen or not n.is_global:
+            continue
+        a = n.network_address
+        key = str(a) if a.version == 4 else str(ipaddress.ip_network(f"{a}/64", strict=False))
+        t = int(p[1])
+        if t < since.get(str(a), 0) or t < since.get(key, 0):
+            continue
+        cnt[key] = cnt.get(key, 0) + 1
+    for key, c in cnt.items():
+        k = ipaddress.ip_network(key)
+        if any(k.version == x.version and k.overlaps(x) for x in prot):
+            continue
+        print(key, c)
 elif mode == "filter":
     prot = []
     with open(sys.argv[2]) as f:
@@ -199,6 +247,9 @@ table inet ${TABLE} {
   set ban6 { type ipv6_addr; flags timeout; }
   set net4 { type ipv4_addr; flags interval; }
   set net6 { type ipv6_addr; flags interval; }
+  set sban4 { type ipv4_addr; flags timeout; }
+  set sban6 { type ipv6_addr; flags interval, timeout; }
+  set sshports { type inet_service; }
   set flood4 { type ipv4_addr; size 65535; flags dynamic, timeout; timeout 1m; }
   set flood6 { type ipv6_addr; size 65535; flags dynamic, timeout; timeout 1m; }
   chain input {
@@ -212,11 +263,13 @@ table inet ${TABLE} {
     ip saddr @net4 counter drop
     ip6 saddr @ban6 counter drop
     ip6 saddr @net6 counter drop
+    ip saddr @sban4 tcp dport @sshports counter drop
+    ip6 saddr @sban6 tcp dport @sshports counter drop
 EOF
   if (( CFG[FLOOD] )); then
     cat <<EOF
     tcp flags & (fin | syn | rst | ack) == syn add @flood4 { ip saddr limit rate over ${rate}/second burst ${burst} packets } counter drop comment "flood"
-    tcp flags & (fin | syn | rst | ack) == syn add @flood6 { ip6 saddr limit rate over ${rate}/second burst ${burst} packets } counter drop comment "flood"
+    tcp flags & (fin | syn | rst | ack) == syn add @flood6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over ${rate}/second burst ${burst} packets } counter drop comment "flood"
 EOF
   fi
   cat <<EOF
@@ -236,36 +289,68 @@ saved_elements() {
   local now a exp src fam addr glob plen left
   now=$(date +%s)
   [[ -f "$BANS" ]] || return 0
+  local set
   while read -r a exp src; do
     [[ "$exp" =~ ^[0-9]{1,12}$ ]] || continue
     read -r fam addr glob plen < <(ipy norm "$a") || continue
     [[ -n "$fam" ]] || continue
+    set=$(set_of "$fam" "${src:-manual}"); [[ -n "$set" ]] || continue
     if (( exp == 0 )); then
-      echo "add element inet ${TABLE} $(set_of "$fam") { ${addr} }"
+      echo "add element inet ${TABLE} ${set} { ${addr} }"
     elif (( exp > now )); then
       left=$(( exp - now ))
-      [[ "$fam" == 4 || "$fam" == 6 ]] && echo "add element inet ${TABLE} ban${fam} { ${addr} timeout ${left}s }"
+      [[ "$set" != net* ]] && echo "add element inet ${TABLE} ${set} { ${addr} timeout ${left}s }"
     fi
   done <"$BANS"
 }
 
-set_of() { case "$1" in 4) echo ban4 ;; 6) echo ban6 ;; 4n) echo net4 ;; 6n) echo net6 ;; esac; }
+# set_of FAMILY [SOURCE]: the set a ban goes in. Automatic bans close the
+# SSH ports only (sban4, sban6: IPv6 per /64); manual ones close everything.
+set_of() {
+  if [[ "${2:-manual}" == auto ]]; then
+    case "$1" in 4) echo sban4 ;; 6|6n) echo sban6 ;; esac
+  else
+    case "$1" in 4) echo ban4 ;; 6) echo ban6 ;; 4n) echo net4 ;; 6n) echo net6 ;; esac
+  fi
+}
+# Every set an address or network of FAMILY may be in.
+sets_for() { case "$1" in 4) echo ban4 sban4 ;; 6) echo ban6 sban6 ;; 4n) echo net4 ;; 6n) echo net6 sban6 ;; esac; }
 
-# Admin addresses: logged in now (who), root logins in the last 30 days.
-# Rebuilt at most every 30 minutes: reading 30 days of journal is not free.
+# The ports an automatic ban closes: where OpenSSH and Dropbear listen.
+ssh_ports_elements() {
+  local ports
+  ports=$(ss -Htlnp 2>/dev/null | awk '/"(sshd|dropbear)"/ { n = split($4, p, ":"); if (p[n] ~ /^[0-9]+$/) print p[n] }' \
+            | sort -un | paste -sd, -)
+  echo "flush set inet ${TABLE} sshports"
+  echo "add element inet ${TABLE} sshports { ${ports:-22} }"
+}
+
+# Admin addresses: logged in as root now (who), or a root login in the last
+# 30 days. The journal may keep only days, so every address seen is kept
+# with its last time in ${ADMINS}. Rebuilt at most every 30 minutes.
 trusted_refresh() {
   [[ -f "$TRUSTED" && -n "$(find "$TRUSTED" -mmin -30 2>/dev/null)" ]] && return 0
+  local now; now=$(date +%s)
   {
     # Root's own sessions only: on systemd systems "who" lists logind
     # sessions, and every customer's OpenSSH tunnel is one. Last field
     # "(ADDR)".
-    who 2>/dev/null | awk '$1 == "root" {a = $NF; gsub(/[()]/, "", a); print a}'
-    # OpenSSH: "... from ADDR port P"; Dropbear: "... from ADDR:PORT".
-    journalctl -q -t sshd -t sshd-session -t dropbear --since "-30 days" -o cat --no-pager \
+    who 2>/dev/null | awk -v now="$now" '$1 == "root" {a = $NF; gsub(/[()]/, "", a); print a, now}'
+    # short-unix "EPOCH HOST IDENT[PID]: msg". OpenSSH: "... from ADDR port
+    # P"; Dropbear: "... from ADDR:PORT".
+    journalctl -q -t sshd -t sshd-session -t dropbear --since "-30 days" -o short-unix --no-pager \
       --grep "^(Accepted [a-z-]+ for root from |Password auth succeeded for 'root' from )" 2>/dev/null \
-      | awk '/^Accepted/ { for (i = 1; i < NF; i++) if ($i == "from") print $(i + 1); next }
-             { a = $NF; sub(/:[0-9]+$/, "", a); print a }'
-  } | sort -u >"${TRUSTED}.new" 2>/dev/null
+      | awk '/^[0-9]+\.[0-9]+ / { t = $1; sub(/\..*/, "", t)
+               if ($4 == "Accepted") { for (i = 5; i < NF; i++) if ($i == "from") { print $(i + 1), t; break } }
+               else { a = $NF; sub(/:[0-9]+$/, "", a); gsub(/[][]/, "", a); print a, t } }'
+    [[ -f "$ADMINS" ]] && cat "$ADMINS"
+  } | awk -v cut=$(( now - 30 * 86400 )) '
+        (($1 ~ /^[0-9.]+$/ && $1 ~ /\./) || ($1 ~ /^[0-9A-Fa-f:]+$/ && $1 ~ /:.*:/)) && length($1) <= 45 \
+          && $2 ~ /^[0-9]{9,11}$/ && $2 + 0 > cut { if ($2 + 0 > m[$1] + 0) m[$1] = $2 }
+        END { for (a in m) print a, m[a] }' | sort >"${ADMINS}.new" 2>/dev/null
+  chmod 600 "${ADMINS}.new" 2>/dev/null
+  if cmp -s "${ADMINS}.new" "$ADMINS"; then rm -f "${ADMINS}.new"; else mv -f "${ADMINS}.new" "$ADMINS"; fi
+  awk '{print $1}' "$ADMINS" 2>/dev/null | sort -u >"${TRUSTED}.new"
   cmp -s "${TRUSTED}.new" "$TRUSTED" || TRUSTED_CHANGED=1
   mv -f "${TRUSTED}.new" "$TRUSTED"
 }
@@ -362,13 +447,13 @@ apply() {
   command -v nft >/dev/null 2>&1 || { err "nft is missing (apt-get install nftables)."; return 1; }
   trusted_refresh
   local saved allow
-  saved=$(saved_elements); allow=$(allow_elements)
+  saved=$(saved_elements); allow=$(allow_elements; ssh_ports_elements)
   # One transaction: the table never exists without its bans. Should a
   # saved line be refused, the table loads without them and each is added
   # on its own.
   if ! { rules; printf '%s\n' "$allow" "$saved"; } | nft -f - 2>/dev/null; then
     rules | nft -f - || { err "nftables refused the anti-abuse rules."; return 1; }
-    printf '%s\n' "$allow" | nft -f - 2>/dev/null || warn "The allow list could not be loaded."
+    printf '%s\n' "$allow" | nft -f - 2>/dev/null || warn "The allow list or SSH ports could not be loaded."
     local line
     while IFS= read -r line; do
       [[ -n "$line" ]] && { nft "$line" 2>/dev/null || warn "Skipped a saved ban: ${line}"; }
@@ -401,10 +486,11 @@ since_put() {
 
 # ban_addr FAMILY ADDR MINUTES SOURCE
 ban_addr() {
-  local fam="$1" addr="$2" min="$3" src="$4" set exp=0
-  set=$(set_of "$fam")
+  local fam="$1" addr="$2" min="$3" src="$4" set exp=0 s
+  set=$(set_of "$fam" "$src"); [[ -n "$set" ]] || return 1
   table_loaded || apply || return 1
-  nft delete element inet "$TABLE" "$set" "{ ${addr} }" 2>/dev/null
+  # One ban per address: a manual ban replaces an automatic one and back.
+  for s in $(sets_for "$fam"); do nft delete element inet "$TABLE" "$s" "{ ${addr} }" 2>/dev/null; done
   if (( min > 0 )); then
     nft add element inet "$TABLE" "$set" "{ ${addr} timeout $(( min * 60 ))s }" || return 1
     exp=$(( $(date +%s) + min * 60 ))
@@ -412,7 +498,7 @@ ban_addr() {
     nft add element inet "$TABLE" "$set" "{ ${addr} }" || return 1
   fi
   state_put "$addr" "${addr} ${exp} ${src}"
-  [[ "$fam" == 4 || "$fam" == 6 ]] && since_put "$addr"
+  [[ "$fam" == 4 || "$fam" == 6 || "$src" == auto ]] && since_put "$addr"
   return 0
 }
 
@@ -424,6 +510,14 @@ do_ban() {
   [[ -n "${fam:-}" ]] || { err "Not an IP address or network: ${in}"; return 2; }
   [[ "$glob" == 1 ]] || { err "${addr} is a private or reserved address; not banned."; return 2; }
   [[ "$fam" == *n && "$min" -ne 0 ]] && { err "A network can only be banned permanently (0)."; return 2; }
+  if [[ "$fam" == *n ]]; then
+    # "36.68.10.0/3" is 32.0.0.0/3, an eighth of the internet: refused,
+    # with the network it would have been.
+    ipy exact "$in" || { err "${in// /} is not a network start (that would be ${addr}); type the network exactly."; return 2; }
+    if { [[ "$fam" == 4n ]] && (( plen < 16 )); } || { [[ "$fam" == 6n ]] && (( plen < 32 )); }; then
+      err "${addr} is too wide to ban (at most /16 for IPv4, /32 for IPv6)."; return 2
+    fi
+  fi
   lock
   trusted_refresh
   local why="is on the allow list, the API list, an admin address, this server or Cloudflare; not banned."
@@ -446,11 +540,12 @@ do_unban() {
   read -r fam addr glob plen < <(ipy norm "$in") || true
   [[ -n "${fam:-}" ]] || { err "Not an IP address or network: ${in}"; return 2; }
   lock
+  local s
   if table_loaded; then
-    nft delete element inet "$TABLE" "$(set_of "$fam")" "{ ${addr} }" 2>/dev/null
+    for s in $(sets_for "$fam"); do nft delete element inet "$TABLE" "$s" "{ ${addr} }" 2>/dev/null; done
   fi
   state_put "$addr"
-  [[ "$fam" == 4 || "$fam" == 6 ]] && since_put "$addr"
+  [[ "$fam" == 4 || "$fam" == 6 || "$fam" == 6n ]] && since_put "$addr"
   # Forgiven: a later automatic ban starts again at BAN_MIN.
   if [[ -f "$HIST" ]] && awk -v a="$addr" '$1 == a {f = 1} END {exit !f}' "$HIST"; then
     awk -v a="$addr" '$1 != a' "$HIST" >"${HIST}.new" && chmod 600 "${HIST}.new" && mv -f "${HIST}.new" "$HIST"
@@ -469,7 +564,7 @@ do_list() {
     while read -r a exp src; do [[ -n "$a" ]] && srcof[$a]="${src:-manual}"; done <"$BANS"
   fi
   local s
-  for s in ban4 ban6 net4 net6; do
+  for s in ban4 ban6 net4 net6 sban4 sban6; do
     nft -j list set inet "$TABLE" "$s" 2>/dev/null | jq -r '
       .nftables[] | select(.set) | .set.elem[]? |
       if type == "object" and has("elem") then
@@ -496,7 +591,10 @@ do_allow() {
   grep -qxF "$addr" "$ALLOW" || echo "$addr" >>"$ALLOW"
   # An allowed address is not banned any more.
   if [[ "$fam" != *n ]]; then
-    table_loaded && nft delete element inet "$TABLE" "$(set_of "$fam")" "{ ${addr} }" 2>/dev/null
+    local s
+    if table_loaded; then
+      for s in $(sets_for "$fam"); do nft delete element inet "$TABLE" "$s" "{ ${addr} }" 2>/dev/null; done
+    fi
     state_put "$addr"
   fi
   if table_loaded; then allow_elements | nft -f - || warn "Saved, but nftables refused the list."; fi
@@ -517,7 +615,7 @@ do_disallow() {
   ok "${addr} removed from the allow list."
 }
 
-# Failed logins counted per address (see the header), as "ADDR COUNT".
+# The failed logins that count (see the header), as "ADDR EPOCH" each.
 failures() {
   local log
   log=$(journalctl -q -t dropbear -t sshd -t sshd-session --since "-${CFG[FIND_MIN]} min" -o short-unix \
@@ -527,19 +625,17 @@ failures() {
   # short-unix: "EPOCH HOST IDENT[PID]: message". A message that spans lines
   # (a username with a newline) continues on lines that start with spaces:
   # only lines that start with the timestamp are read.
-  printf '%s\n' "$log" | awk -v names="$NAMES" -v sincef="$SINCE" '
+  printf '%s\n' "$log" | awk -v names="$NAMES" '
     function ev(a, u, hasport,   t) {
       if (hasport) sub(/:[0-9]+$/, "", a)
       gsub(/[][]/, "", a); sub(/^::ffff:/, "", a)
       if (a == "" || a ~ /^127\./ || a == "::1") return
-      t = $1; sub(/\..*/, "", t)
-      if ((a in since) && t + 0 < since[a] + 0) return
       if (u != "root" && (u in known)) return
-      cnt[a]++
+      t = $1; sub(/\..*/, "", t)
+      print a, t
     }
     function join(from, to,   i, out) { out = ""; for (i = from; i <= to; i++) out = out (out == "" ? "" : " ") $i; return out }
-    BEGIN { while ((getline n < names) > 0) known[n] = 1
-            while ((getline l < sincef) > 0) { split(l, f, " "); since[f[1]] = f[2] } }
+    BEGIN { while ((getline n < names) > 0) known[n] = 1 }
     !/^[0-9]+\.[0-9]+ / { next }
     $3 ~ /^dropbear\[[0-9]+\]:$/ {
       # Bad password attempt for '"'"'U'"'"' from A:P
@@ -550,13 +646,14 @@ failures() {
       next
     }
     $3 ~ /^sshd(-session)?\[[0-9]+\]:$/ {
-      # Failed password for [invalid user ]U from A port P ssh2
+      # Failed password for U from A port P ssh2. "for invalid user U": no
+      # such account (a guess that cannot work, or a typo by a customer): not
+      # counted. Only a name that does not exist is logged that way.
       if ($4 == "Failed" && $5 == "password" && $6 == "for" && $NF == "ssh2" && $(NF - 2) == "port" && $(NF - 4) == "from") {
-        i = 7; if ($7 == "invalid" && $8 == "user") i = 9
-        ev($(NF - 3), join(i, NF - 5), 0)
+        if ($7 == "invalid" && $8 == "user") next
+        ev($(NF - 3), join(7, NF - 5), 0)
       }
-    }
-    END { for (a in cnt) print a, cnt[a] }'
+    }'
 }
 
 # Customer usernames, now and before (the database's deleted rows are purged
@@ -604,27 +701,30 @@ do_scan() {
   fi
   (( CFG[AUTO] )) || return 0
   (( dry )) || table_loaded || apply || return 1
-  local cand
-  cand=$(failures | awk -v m="${CFG[MAX_TRIES]}" '$2 >= m')
-  [[ -n "$cand" ]] || return 0
   trusted_refresh
-  local a n fam addr glob plen min
+  local cand
+  cand=$(failures | ipy events <(protected) "$SINCE" | awk -v m="${CFG[MAX_TRIES]}" '$2 >= m')
+  [[ -n "$cand" ]] || return 0
+  # The SSH ports as they are now (a port changed in a menu since).
+  (( dry )) || ssh_ports_elements | nft -f - 2>/dev/null
+  local a n fam addr glob plen min set
   while read -r a n; do
     [[ -n "$a" ]] || continue
     read -r fam addr glob plen < <(ipy norm "$a") || continue
-    [[ "$fam" == 4 || "$fam" == 6 ]] || continue
-    # Already banned: nothing to do.
-    if (( ! dry )) && nft get element inet "$TABLE" "ban${fam}" "{ ${addr} }" >/dev/null 2>&1; then continue; fi
+    [[ "$fam" == 4 || "$fam" == 6n ]] || continue
+    set=$(set_of "$fam" auto)
+    # Already banned: nothing to do (a dry run says nothing about it either).
+    if nft get element inet "$TABLE" "$set" "{ ${addr} }" >/dev/null 2>&1; then continue; fi
     min=${CFG[BAN_MIN]}
     [[ -f "$HIST" ]] && grep -q "^${addr//./\\.} " "$HIST" && min=${CFG[REPEAT_MIN]}
     if (( dry )); then
-      echo "would ban ${addr} for ${min} min (${n} failed logins in ${CFG[FIND_MIN]} min)"
+      echo "would ban ${addr} from the SSH ports for ${min} min (${n} failed logins in ${CFG[FIND_MIN]} min)"
       continue
     fi
     ban_addr "$fam" "$addr" "$min" auto || continue
     echo "${addr} ${now}" >>"$HIST"; chmod 600 "$HIST"
-    logger -t ip-ban -p auth.warning "banned ${addr} for ${min} min (${n} failed logins in ${CFG[FIND_MIN]} min)"
-  done < <(ipy filter <(protected) <<<"$cand")
+    logger -t ip-ban -p auth.warning "banned ${addr} from the SSH ports for ${min} min (${n} failed logins in ${CFG[FIND_MIN]} min)"
+  done <<<"$cand"
   return 0
 }
 

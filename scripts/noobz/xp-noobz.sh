@@ -72,13 +72,19 @@ run() {
     prev=$(jq -Rn '[inputs | split(" ") | select(length == 2 and (.[1] | test("^[0-9]+$")))
                     | {(.[0]): (.[1] | tonumber)}] | add // {}' "$state" 2>/dev/null) || prev='{}'
     [[ -n "$prev" ]] || prev='{}'
+    # A user NoobzVPN does not list this time (it was just restarting, say)
+    # keeps the counter seen last: dropping it would count all of their
+    # traffic again when they are back.
     out=$(jq -r --arg q "'" --argjson prev "$prev" --argjson first "$first" '
-      to_entries[] | select(.key | test("^[A-Za-z0-9_]{3,16}$"))
-      | (((.value.statistic.bytes_usage.up // 0) + (.value.statistic.bytes_usage.down // 0)) | floor) as $t
-      | $prev[.key] as $p
-      | (if $p == null then (if $first then 0 else $t end) elif $t >= $p then $t - $p else $t end) as $d
-      | "S \(.key) \($t)",
-        (if $d > 0 then "Q UPDATE accounts SET used_bytes = used_bytes + \($d) WHERE protocol=\($q)noobzvpn\($q) AND username=\($q)\(.key)\($q) AND status!=\($q)deleted\($q);" else empty end)
+      ( to_entries[] | select(.key | test("^[A-Za-z0-9_]{3,16}$"))
+        | (((.value.statistic.bytes_usage.up // 0) + (.value.statistic.bytes_usage.down // 0)) | floor) as $t
+        | $prev[.key] as $p
+        | (if $p == null then (if $first then 0 else $t end) elif $t >= $p then $t - $p else $t end) as $d
+        | "S \(.key) \($t)",
+          (if $d > 0 then "Q UPDATE accounts SET used_bytes = used_bytes + \($d) WHERE protocol=\($q)noobzvpn\($q) AND username=\($q)\(.key)\($q) AND status!=\($q)deleted\($q);" else empty end) ),
+      ( . as $h | $prev | to_entries[] | .key as $k
+        | select(($k | test("^[A-Za-z0-9_]{3,16}$")) and ($h | has($k) | not))
+        | "S \($k) \(.value)" )
     ' <<<"$have") || out=""
     sql=$(sed -n 's/^Q //p' <<<"$out")
     # The new counters are kept only once their traffic is stored: a failed

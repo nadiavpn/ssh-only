@@ -185,6 +185,25 @@ recreate_accounts() {
   ok "${n} SSH account(s) active."
 }
 
+# Put the server's CA and ta.key (as they are on disk now) between <ca> and
+# <tls-auth> in an OpenVPN client profile; the rest stays as it is.
+ovpn_profile_keys() {
+  local f="$1" tmp
+  [[ -f "$f" ]] || return 0
+  grep -qx '<ca>' "$f" && grep -qx '<tls-auth>' "$f" || return 1
+  tmp=$(mktemp "${f}.XXXXXX") || return 1
+  if awk -v ca=/etc/openvpn/server/ca.crt -v ta=/etc/openvpn/server/ta.key '
+       /^<ca>$/        { print; while ((getline l < ca) > 0) print l; skip = 1; next }
+       /^<\/ca>$/      { skip = 0; print; next }
+       /^<tls-auth>$/  { print; while ((getline l < ta) > 0) print l; skip = 1; next }
+       /^<\/tls-auth>$/ { skip = 0; print; next }
+       !skip' "$f" >"$tmp" && [[ -s "$tmp" ]]; then
+    chmod 644 "$tmp"; mv -f "$tmp" "$f"
+  else
+    rm -f "$tmp"; return 1
+  fi
+}
+
 restore_data() {
   info "Restoring data..."
   mkdir -p "$AS_ETC"; chmod 700 "$AS_ETC"
@@ -308,7 +327,12 @@ restore_data() {
       done
       if (( changed )); then
         systemctl try-restart openvpn-server@server-tcp-1194 openvpn-server@server-udp-25000 >/dev/null 2>&1
-        ok "OpenVPN keys restored (profiles made on the old server work again)"
+        # The profiles customers download carry the CA and ta.key as well.
+        local pf
+        for pf in /var/www/html/nadia/openvpn/tcp.ovpn /var/www/html/nadia/openvpn/udp.ovpn; do
+          ovpn_profile_keys "$pf" || warn "${pf}: keys not updated."
+        done
+        ok "OpenVPN keys restored (old profiles work again; the download profiles carry them)"
       fi
     else
       warn "Ignoring the backup's OpenVPN keys: not valid."
@@ -352,7 +376,7 @@ restore_data() {
   # config with it). Older backups never carry the flag: absent changes nothing.
   [[ -f "$work/etc/xray-block-torrent" ]] && : >"${AS_ETC}/xray-block-torrent"
   if [[ -f "$work/etc/zivpn-extra" ]]; then
-    ( umask 077; grep -E '^[A-Za-z0-9._-]{6,64}$' "$work/etc/zivpn-extra" | grep -vx 'zi' >"${AS_ETC}/zivpn-extra.new" ) \
+    ( umask 077; grep -E '^[A-Za-z0-9._@-]{6,64}$' "$work/etc/zivpn-extra" | grep -vx 'zi' >"${AS_ETC}/zivpn-extra.new" ) \
       && mv -f "${AS_ETC}/zivpn-extra.new" "${AS_ETC}/zivpn-extra"
   fi
   # Older backups also hold /etc/passwd, shadow and group. Copying those over

@@ -60,22 +60,49 @@ key() {
 # one holding the session's socket: loopback ports come round again within
 # hours, and a peer alone pinned a session that had not logged in yet (or
 # whose login was trimmed from the log) on whoever used that port last.
+# Only the logins of session processes alive now are read (a day of logins
+# on a busy server is thousands of lines), and only from a line's header
+# position: "Mon DD HH:MM:SS HOST PROG[PID]: msg" (journal, older syslog) or
+# "TIMESTAMP HOST PROG[PID]: msg" (rsyslog). Text a client sends (a
+# disconnect reason, a username) sits further along and cannot pose as a
+# login line; a line that starts with a space continues the one before.
+# auth.log is read as well: the journal may keep only days, a tunnel stays.
 declare -A LOGIN
-while read -r pid peer u; do
-  [[ "$pid" =~ ^[0-9]+$ && -n "$peer" && -n "$u" ]] && LOGIN["${pid}|$(key "$peer")"]="$u"
-done < <(
-  { journalctl -q -t dropbear -t sshd -t sshd-session --since "-8 days" -o short --no-pager \
-      --grep "^(Password auth succeeded for '|Accepted )" 2>/dev/null
-    grep -hsE "(dropbear|sshd|sshd-session)\[[0-9]+\]: (Password auth succeeded for '|Accepted )" \
-      /var/log/auth.log /var/log/secure
-  } | sed -nE 's/^.*(dropbear|sshd|sshd-session)\[([0-9]+)\]: /\2 /p' | awk '
-    $2 == "Password" && $5 == "for" { u = $6; gsub(/\047/, "", u); print $1, $NF, u; next }
-    $2 == "Accepted" {
-      u = ""; a = ""; p = ""
-      for (i = 2; i < NF; i++) { if ($i == "for") u = $(i+1); if ($i == "from") a = $(i+1); if ($i == "port") p = $(i+1) }
-      if (u != "" && a != "" && p ~ /^[0-9]+$/) print $1, a ":" p, u
-    }'
-)
+LIVE=" $(pgrep -d' ' -x 'dropbear|sshd|sshd-session' 2>/dev/null) "
+if [[ "$LIVE" =~ [0-9] ]]; then
+  while read -r k u; do
+    [[ "$k" =~ ^[0-9]+\|[^|]+\|[0-9]+$ && -n "$u" ]] && LOGIN["$k"]="$u"
+  done < <(
+    { journalctl -q -t dropbear -t sshd -t sshd-session --since "-8 days" -o short --no-pager \
+        --grep "^(Password auth succeeded for '|Accepted )" 2>/dev/null
+      grep -hsE "(dropbear|sshd|sshd-session)\[[0-9]+\]: (Password auth succeeded for '|Accepted )" \
+        /var/log/auth.log /var/log/secure
+    } | awk -v live="$LIVE" '
+      function out(a, p, u) {
+        gsub(/[][]/, "", a); sub(/^::ffff:/, "", a)
+        if (a != "" && p ~ /^[0-9]+$/ && u != "") print pid "|" a "|" p, u
+      }
+      /^[ \t]/ { next }
+      {
+        if ($3 ~ /^(dropbear|sshd|sshd-session)\[[0-9]+\]:$/) s = 3
+        else if ($5 ~ /^(dropbear|sshd|sshd-session)\[[0-9]+\]:$/) s = 5
+        else next
+        pid = $s; sub(/^[^[]*\[/, "", pid); sub(/\]:$/, "", pid)
+        if (index(live, " " pid " ") == 0) next
+        m = s + 1
+        # Dropbear: Password auth succeeded for '"'"'U'"'"' from A:P
+        if ($m == "Password" && $(m + 1) == "auth" && $(m + 2) == "succeeded" && $(m + 3) == "for" && $(m + 5) == "from") {
+          u = $(m + 4); gsub(/\047/, "", u)
+          a = $(m + 6); p = a; sub(/:[0-9]+$/, "", a); sub(/^.*:/, "", p)
+          out(a, p, u)
+        # OpenSSH: Accepted METHOD for U from A port P ssh2 (the account
+        # exists, so U has no spaces)
+        } else if ($m == "Accepted" && $(m + 2) == "for" && $(m + 4) == "from" && $(m + 6) == "port") {
+          out($(m + 5), $(m + 7), $(m + 3))
+        }
+      }'
+  )
+fi
 
 # HAProxy: "LOCALPORT|SERVERPORT" of a connection to a server -> its client "A:P".
 declare -A HA
@@ -125,11 +152,15 @@ SS=$(ss -tnpH state established 2>/dev/null | awk '{
 loopback() { [[ "$1" == 127.* || "$1" == "::1" ]]; }
 
 # Who holds a loopback connection now: "LOCALPORT|PEERPORT" -> process.
+# (In awk: a busy server has thousands of sockets.)
 declare -A OWN
-while read -r local peer proc _; do
-  lk=$(key "$local"); pk=$(key "$peer")
-  loopback "${lk%|*}" && loopback "${pk%|*}" && OWN["${lk##*|}|${pk##*|}"]="$proc"
-done <<<"$SS"
+while read -r k proc; do
+  [[ -n "$k" ]] && OWN["$k"]="$proc"
+done < <(awk '
+  function addr(x,   a) { a = x; sub(/:[0-9]+$/, "", a); gsub(/[][]/, "", a); sub(/^::ffff:/, "", a); return a }
+  function port(x,   p) { p = x; sub(/^.*:/, "", p); return p }
+  function lo(a) { return a ~ /^127\./ || a == "::1" }
+  lo(addr($1)) && lo(addr($2)) { print port($1) "|" port($2), $3 }' <<<"$SS")
 
 # Ports ssh-ws listens on (HAProxy and customers connect to them).
 declare -A WSPORT

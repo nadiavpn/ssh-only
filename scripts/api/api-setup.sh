@@ -281,9 +281,21 @@ do_uninstall() {
 # After a script update: new server code, same token and settings.
 do_refresh() {
   api_installed || return 0
+  local before after
+  before=$(api_files_sum)
   conf_dir && write_server && write_units && systemctl daemon-reload || return 1
   swagger_install >/dev/null 2>&1
-  systemctl try-restart nadia-api.service
+  after=$(api_files_sum)
+  # Restarted only when its code or units changed (requests wait on the
+  # socket for the second it takes).
+  [[ "$before" == "$after" ]] || systemctl try-restart nadia-api.service
+  return 0
+}
+
+# One checksum over the server code and its units.
+api_files_sum() {
+  cat "$API_SERVER" "${UNIT_DIR}/nadia-api.socket" "${UNIT_DIR}/nadia-api.service" \
+      "${UNIT_DIR}/nadia-api-exec.socket" "${UNIT_DIR}/nadia-api-exec@.service" 2>/dev/null | md5sum
 }
 
 do_status() {

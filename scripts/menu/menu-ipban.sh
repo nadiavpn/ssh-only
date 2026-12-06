@@ -68,7 +68,7 @@ show_list() {
     printf " ${WHITE}%-3s %-40s %-18s %s${NC}\n" "No" "IP" "Sisa waktu" "Sumber"
     while read -r a left src; do
       n=$(( n + 1 ))
-      printf " %-3s %-40s %-18s %s\n" "$n" "$a" "$(fmt_left "$left")" "$([[ "$src" == auto ]] && echo otomatis || echo manual)"
+      printf " %-3s %-40s %-18s %s\n" "$n" "$a" "$(fmt_left "$left")" "$([[ "$src" == auto ]] && echo "otomatis (port SSH)" || echo "manual (semua port)")"
     done <<<"$lines"
   fi
   pause
@@ -78,7 +78,8 @@ do_ban() {
   clear
   ui_header "BAN IP MANUAL"
   echo " Contoh: 1.2.3.4 atau 2001:db8::1"
-  echo " Satu jaringan (contoh 1.2.3.0/24) hanya bisa diban permanen."
+  echo " Ban manual menutup semua port. Satu jaringan (contoh 1.2.3.0/24, paling"
+  echo " lebar /16) hanya bisa diban permanen dan harus diketik persis."
   echo " Tidak bisa diban: IP server ini, IP admin, whitelist, IP website API,"
   echo " dan Cloudflare."
   ui_rule
@@ -219,7 +220,7 @@ while true; do
   if ! systemctl is-active --quiet nadia-ipban.service 2>/dev/null; then
     ui_kv "Status" "tidak aktif (pilih 9 untuk memasang)" "$YELLOW"
   fi
-  ui_kv "Auto-ban"      "$(onoff "$(cfg AUTO)")  $(cfg MAX_TRIES)x gagal / $(fmt_min "$(cfg FIND_MIN)") -> ban $(fmt_min "$(cfg BAN_MIN)")"
+  ui_kv "Auto-ban"      "$(onoff "$(cfg AUTO)")  $(cfg MAX_TRIES)x gagal / $(fmt_min "$(cfg FIND_MIN)") -> ban $(fmt_min "$(cfg BAN_MIN)") (port SSH)"
   ui_kv "Anti-flood"    "$(onoff "$(cfg FLOOD)")  maks $(cfg FLOOD_RATE) koneksi baru/detik per IP"
   ui_kv "Blokir SMTP"   "$(onoff "$(cfg SMTP)")  port 25 keluar (anti spam)"
   if xr_installed; then

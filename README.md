@@ -628,22 +628,25 @@ nothing has to run to lift them; they are also saved in
 
 | Part | Default | What it does |
 |------|---------|--------------|
-| Auto-ban | on | Every minute (`nadia-ipban-scan.timer`) the SSH and Dropbear logs of the last 10 minutes are read: an address with 5 failed logins **on root or on a name that is no customer's** is banned for 15 minutes, for 24 hours if it was banned before within 24 hours. |
-| Manual ban | - | 5 min, 15 min, 1 h, 6 h, 24 h, 7 days, permanent or any number of minutes. A network (`1.2.3.0/24`) can be banned permanently. |
+| Auto-ban | on | Every minute (`nadia-ipban-scan.timer`) the SSH and Dropbear logs of the last 10 minutes are read: an address with 5 failed logins **on root or another account that exists and is no customer's** is banned from the SSH and Dropbear ports for 15 minutes, for 24 hours if it was banned before within 24 hours. Its other traffic (WS, Xray, OpenVPN...) still passes, so customers sharing that address are not cut. IPv6 is counted and banned per /64. |
+| Manual ban | - | 5 min, 15 min, 1 h, 6 h, 24 h, 7 days, permanent or any number of minutes; closes every port. A network (`1.2.3.0/24`, at most /16 for IPv4 or /32 for IPv6, typed exactly) can be banned permanently. |
 | Whitelist | - | Addresses or networks that are never banned. |
 | Flood guard | on, 200/s | New TCP connections from one address beyond 200 a second (bursts of 600 pass) are dropped, not banned. |
 | SMTP block | on | Outgoing connections to port 25 are refused: spam sent through a VPN is the usual reason a provider suspends the server. |
 | Torrent block | off | Xray refuses BitTorrent (sniffing on its inbounds). Turning it on or off restarts Xray once. |
 
-Customers are protected on purpose: a customer who mistypes the password,
-or whose app keeps retrying an expired or deleted account (every customer
-name ever seen is kept in `/etc/ssh-only/ip-ban.names`), is never counted,
+Customers are protected on purpose: a customer who mistypes the password
+or the username (no such account: guesses at names that do not exist cannot
+succeed and are never counted), or whose app keeps retrying an expired or
+deleted account (every customer name ever seen is kept in
+`/etc/ssh-only/ip-ban.names`), is never counted,
 because the customers of one mobile operator often share one public address
 (CGNAT) and a ban would cut all of them. Customers behind HAProxy or the WS
 engine reach Dropbear from 127.0.0.1 and are not counted either. Never
 banned: loopback and private addresses, this server's own addresses, the
 whitelist, the website API's allowed single addresses, every address root
-logged in from in the last 30 days or is logged in from now, and
+logged in from in the last 30 days (kept in `/etc/ssh-only/ip-ban.admins`,
+since the journal may hold only a week) or is logged in from now, and
 Cloudflare (CDN and Onering customers all arrive from its addresses, which
 the flood guard skips too). A ban or an unban starts the count again, so an
 unbanned address is not banned again for the same old failures. The
@@ -660,9 +663,11 @@ server, Unix socket, agent and X11 forwarding are refused (Dropbear runs
 with `-g -k`: no root password, no remote forwarding). systemd's local sshd
 socket (`sshd-unix-local.socket`) is masked, Squid's cache manager is closed
 to `localhost` (customers' tunnels arrive from there), and nginx on 81 takes
-connections from HAProxy only. Logging in as root from anywhere else is unchanged; an admin
-connected to this server's own VPN or tunnel must disconnect it (or use a
-key) to log in as root with a password.
+connections from HAProxy only. Root may still log in with a password on
+OpenSSH from anywhere else; Dropbear refuses root passwords everywhere
+(once it has been restarted with `-g`). An admin connected to this server's
+own VPN or tunnel must disconnect it (or use a key) to log in as root with a
+password.
 
 Bans are logged as `ip-ban` in the journal (menu `11`, or
 `journalctl -t ip-ban`). fail2ban (Security hardening) can run beside it.
@@ -831,9 +836,14 @@ with uncommitted changes is refused rather than deployed. `/etc/ssh-only/.commit
 records the commit that was actually deployed. The management scripts
 (`/usr/local/sbin`) and libraries (`/usr/local/sbin/lib`) are replaced, then
 the new version's own steps run (`menu-update --post-update`): timers,
-net-guard, certbot hooks, the API, NoobzVPN, OpenVPN's NAT, conntrack, log
-caps, WireGuard, UDPGW, and Xray's config with HAProxy's routes. Each is
-safe to run again; HAProxy is reloaded, not restarted. Accounts, the SQLite
+net-guard, certbot hooks, the API (restarted only when its code changed),
+NoobzVPN, OpenVPN's NAT, conntrack, the anti-abuse table and its sshd rules
+(`ip-ban install`; sshd is reloaded, sessions stay), Squid's cache manager
+closed, `-g -k` added to Dropbear's unit (in effect at its next restart:
+Dropbear is never restarted by an update), a standalone certificate moved
+to webroot renewal, log caps, WireGuard, UDPGW, and Xray's config with
+HAProxy's routes. Each is safe to run again; HAProxy is reloaded, not
+restarted. Accounts, the SQLite
 database and TLS certificates are not modified. Xray restarts once when the
 new version changes its config (its users reconnect); nobody else is
 disconnected. An update made by an older menu-update, which does not know
