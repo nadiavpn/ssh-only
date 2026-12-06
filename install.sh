@@ -886,7 +886,7 @@ After=network.target rsyslog.service
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dropbear -g -F -R -B -p 109 -p 143 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
+ExecStart=/usr/sbin/dropbear -g -k -F -R -B -p 109 -p 143 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
 Restart=always
 
 [Install]

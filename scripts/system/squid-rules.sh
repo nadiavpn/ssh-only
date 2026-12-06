@@ -69,6 +69,15 @@ if ! grep -qE '^[[:space:]]*include[[:space:]]+/etc/squid/conf\.d/' "$MAIN"; the
   fi
 fi
 
+# Debian lets "localhost" use Squid's cache manager, and customers' SSH
+# tunnels reach Squid from 127.0.0.1: its reports (other customers'
+# addresses, what they open) are closed.
+MGR_RE='^[[:space:]]*http_access[[:space:]]+allow[[:space:]]+localhost[[:space:]]+manager[[:space:]]*$'
+if grep -qE "$MGR_RE" "$MAIN"; then
+  [[ -n "$main_bak" ]] || { main_bak=$(mktemp); cp -fp "$MAIN" "$main_bak"; }
+  sed -i -E "s/${MGR_RE}/# & (closed by ssh-only: customer tunnels come from localhost)/" "$MAIN"
+fi
+
 conf_bak=""
 [[ -f "$CONF" ]] && { conf_bak=$(mktemp); cp -fp "$CONF" "$conf_bak"; }
 

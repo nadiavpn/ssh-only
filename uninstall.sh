@@ -61,7 +61,9 @@ rm -f /etc/systemd/system/nadia-wg.service /etc/sysctl.d/90-nadia-wg.conf
 rm -f /etc/systemd/system/nadia-ipban.service /etc/systemd/system/nadia-ipban-scan.service \
       /etc/systemd/system/nadia-ipban-scan.timer /etc/systemd/system/nftables.service.d/nadia-ipban.conf
 nft delete table inet nadia_ban 2>/dev/null
-rm -f /etc/ssh/sshd_config.d/90-nadia-local-root.conf
+rm -f /etc/ssh/sshd_config.d/90-nadia-guard.conf /etc/ssh/sshd_config.d/90-nadia-local-root.conf
+[[ "$(readlink /etc/systemd/system/sshd-unix-local.socket 2>/dev/null)" == /dev/null ]] \
+    && systemctl unmask sshd-unix-local.socket >/dev/null 2>&1
 rm -f /etc/systemd/system/nadia-ovpn-net.service \
       /etc/systemd/system/nftables.service.d/nadia-wg.conf \
       /etc/systemd/system/nftables.service.d/nadia-ovpn-net.conf

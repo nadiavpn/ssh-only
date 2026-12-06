@@ -653,8 +653,14 @@ from this server itself (through Squid or a customer's SSH tunnel) cannot be
 banned, while root may log in with a password (`PermitRootLogin yes`),
 OpenSSH refuses root *passwords* from loopback, this server's own
 addresses and the OpenVPN/WireGuard customers' subnets
-(`/etc/ssh/sshd_config.d/90-nadia-local-root.conf`; a root SSH key still
-works there). Logging in as root from anywhere else is unchanged; an admin
+(`/etc/ssh/sshd_config.d/90-nadia-guard.conf`; a root SSH key still
+works there). The same file gives customers tunnels only: forwarding to an
+address (`-L`/`-D`, what VPN apps use) works, while listening ports on the
+server, Unix socket, agent and X11 forwarding are refused (Dropbear runs
+with `-g -k`: no root password, no remote forwarding). systemd's local sshd
+socket (`sshd-unix-local.socket`) is masked, Squid's cache manager is closed
+to `localhost` (customers' tunnels arrive from there), and nginx on 81 takes
+connections from HAProxy only. Logging in as root from anywhere else is unchanged; an admin
 connected to this server's own VPN or tunnel must disconnect it (or use a
 key) to log in as root with a password.
 

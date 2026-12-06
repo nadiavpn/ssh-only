@@ -41,16 +41,18 @@ CONF="/etc/ssh-only/net-guard.conf"
 UNIT="/etc/systemd/system/net-guard.service"
 SELF="/usr/local/sbin/net-guard"
 # 81: nginx behind HAProxy (it expects the PROXY protocol, so a direct
-# client only gets errors; HAProxy reaches it over loopback).
+# client only gets errors; HAProxy reaches it over loopback, and only HAProxy
+# may: see PROXY_PORTS).
 LOCAL_TCP_PORTS="81, 8081, 7100, 7200, 7300"
 API_PORT=8081
 # Loopback ports that take the client's address from the connection itself
 # (PROXY protocol, X-Forwarded-For): HAProxy's internal frontends and Xray's
-# inbounds (lib/xray.sh). Only HAProxy and Xray may connect to them. A
+# inbounds (lib/xray.sh), and nginx on 81 (the website API's allow list
+# reads the PROXY header). Only HAProxy and Xray may connect to them. A
 # customer's port forward could otherwise claim any address there (the API's
 # allowed IPs, Xray's Limit IP). Root is not let through either: Dropbear's
 # tunnel-only sessions and ZiVPN connect as root.
-PROXY_PORTS="10001-10007, 10011-10013, 10031-10033, 10041-10043, 10080, 10082, 10443, 10444"
+PROXY_PORTS="81, 10001-10007, 10011-10013, 10031-10033, 10041-10043, 10080, 10082, 10443, 10444"
 NFT_DROPIN="/etc/systemd/system/nftables.service.d/ssh-only-net-guard.conf"
 
 [[ $EUID -eq 0 ]] || { err "Run as root."; exit 1; }

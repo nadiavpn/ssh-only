@@ -33,6 +33,8 @@
 # this server's address, which is never banned: OpenSSH refuses root
 # passwords from those addresses and from the OpenVPN/WireGuard customers'
 # subnets (${SSHD_DROPIN}; a key still works), so such guessing gets nowhere.
+# The same file limits customers to tunnels (no listening ports, no Unix
+# socket forwarding), and systemd's local sshd socket is masked.
 # Never banned: loopback and private addresses, this server's own, the allow
 # list, the website API's allowed single addresses (not its networks: one
 # "0.0.0.0/0" there would switch every ban off), addresses root logged in
@@ -66,7 +68,9 @@ SCAN_UNIT="/etc/systemd/system/nadia-ipban-scan.service"
 SCAN_TIMER="/etc/systemd/system/nadia-ipban-scan.timer"
 NFT_DROPIN="/etc/systemd/system/nftables.service.d/nadia-ipban.conf"
 API_ALLOW="/etc/nadia-api/allow"
-SSHD_DROPIN="/etc/ssh/sshd_config.d/90-nadia-local-root.conf"
+SSHD_DROPIN="/etc/ssh/sshd_config.d/90-nadia-guard.conf"
+OLD_DROPIN="/etc/ssh/sshd_config.d/90-nadia-local-root.conf"   # its name before
+UNIX_SOCK_UNIT="sshd-unix-local.socket"
 
 # Settings: name -> default, and the range accepted.
 declare -A CFG=([AUTO]=1 [MAX_TRIES]=5 [FIND_MIN]=10 [BAN_MIN]=15 [REPEAT_MIN]=1440
@@ -293,42 +297,50 @@ allow_elements() {
   return 0
 }
 
-# OpenSSH: no root login from loopback, this server's own addresses, or the
-# subnets of its OpenVPN/WireGuard customers (tun*, wg*: private addresses,
-# never banned). Checked every scan; rewritten only when the addresses
-# changed, and sshd reloaded (sessions stay) only when "sshd -t" accepts the
-# result, otherwise the old file is put back.
+# OpenSSH: customers get tunnels only, and no root password login from
+# loopback, this server's own addresses, or the subnets of its OpenVPN/
+# WireGuard customers (tun*, wg*: private addresses, never banned). Checked
+# every scan; rewritten only when something changed, and sshd reloaded
+# (sessions stay) only when "sshd -t" accepts the result, otherwise the old
+# file is put back.
 sshd_local_guard() {
   command -v sshd >/dev/null 2>&1 && [[ -f /etc/ssh/sshd_config ]] || return 0
   grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config || return 0
-  local own vpn new="" old="" g
+  local own vpn new old="" legacy="" g
   mkdir -p /run/sshd
   # Root's setting for everyone else decides (this file never matches the
-  # address asked about). "yes": here it becomes key only, so an admin with
-  # a key still gets in through their own tunnel. Anything stricter (key
-  # only, forced commands, no) already stops password guessing: no file.
+  # address or user asked about). "yes": key only from here, so an admin
+  # with a key still gets in through their own tunnel. Anything stricter
+  # (key only, forced commands, no) already stops password guessing.
   # sshd unable to answer: nothing is changed.
   g=$(sshd -T -C user=root,host=nadia-check,addr=192.0.2.1,laddr=192.0.2.2,lport=22 2>/dev/null \
         | awk '$1 == "permitrootlogin" {print $2}')
   [[ -n "$g" ]] || return 0
+  # Customers (every account but root) get tunnels only. Forwarding to an
+  # address (-L, -D: what VPN apps use) stays. Refused: listening ports here
+  # (-R: one could take an internal port while Xray restarts), Unix socket
+  # forwarding (systemd's local sshd socket logs root in with no address to
+  # ban), agent, X11 and tun forwarding.
+  new=$(printf '%s\n' "# Nadia VPN SSH Only (ip-ban): customers get tunnels only; no root" \
+          "# password login from this server itself. Rewritten by ip-ban." \
+          "Match User *,!root" "    AllowTcpForwarding local" "    AllowStreamLocalForwarding no" \
+          "    X11Forwarding no" "    AllowAgentForwarding no" "    PermitTunnel no")
   if [[ "$g" == yes ]]; then
     own=$(ip -o addr show scope global 2>/dev/null | grep -v ' temporary' | awk '{sub(/\/.*/, "", $4); print $4}' | sort -u | paste -sd, -)
     vpn=$(ip -o addr show 2>/dev/null | awk '$2 ~ /^(tun|wg)/ {print $4}' | ipy collapse | awk '{print $2}' | paste -sd, -)
     own="${own}${vpn:+${own:+,}${vpn}}"
-    new=$(printf '%s\n' "# Nadia VPN SSH Only (ip-ban): no root password login from this server itself." \
-            "Match Address 127.0.0.0/8,::1${own:+,${own}}" "    PermitRootLogin prohibit-password")
+    new+=$'\n'"Match Address 127.0.0.0/8,::1${own:+,${own}}"$'\n'"    PermitRootLogin prohibit-password"
   fi
   [[ -f "$SSHD_DROPIN" ]] && old=$(cat "$SSHD_DROPIN")
-  [[ "$old" == "$new" ]] && return 0
-  if [[ -z "$new" ]]; then
-    rm -f "$SSHD_DROPIN"
-  else
-    mkdir -p "${SSHD_DROPIN%/*}"
-    printf '%s\n' "$new" >"$SSHD_DROPIN"; chmod 644 "$SSHD_DROPIN"
-  fi
+  [[ -f "$OLD_DROPIN" ]] && legacy=$(cat "$OLD_DROPIN")
+  [[ "$old" == "$new" && ! -f "$OLD_DROPIN" ]] && return 0
+  mkdir -p "${SSHD_DROPIN%/*}"
+  printf '%s\n' "$new" >"$SSHD_DROPIN"; chmod 644 "$SSHD_DROPIN"
+  rm -f "$OLD_DROPIN"
   if ! sshd -t >/dev/null 2>&1; then
     if [[ -n "$old" ]]; then printf '%s\n' "$old" >"$SSHD_DROPIN"; else rm -f "$SSHD_DROPIN"; fi
-    warn "sshd refused the local root rule; left as it was."
+    [[ -n "$legacy" ]] && printf '%s\n' "$legacy" >"$OLD_DROPIN"
+    warn "sshd refused the new rules; left as they were."
     return 0
   fi
   sshd_reload
@@ -688,6 +700,12 @@ do_install() {
   [[ -f "$CONF" ]] || { load_conf; save_conf; }
   install_units
   sshd_local_guard
+  # systemd's own local sshd socket (any local process may connect; a login
+  # there has no address, so password guessing on it cannot be banned).
+  # Nothing in this panel uses it.
+  if [[ ! -L "/etc/systemd/system/${UNIX_SOCK_UNIT}" ]] && systemctl cat "$UNIX_SOCK_UNIT" >/dev/null 2>&1; then
+    systemctl mask --now "$UNIX_SOCK_UNIT" >/dev/null 2>&1
+  fi
   lock
   apply || return 1
   # The unit's own "ip-ban apply" takes the lock too: let it go first.
@@ -703,9 +721,11 @@ do_uninstall() {
   nft delete table inet "$TABLE" 2>/dev/null
   rm -f "$UNIT" "$SCAN_UNIT" "$SCAN_TIMER" "$NFT_DROPIN" "$TRUSTED" "$LOCK"
   systemctl daemon-reload
-  if [[ -f "$SSHD_DROPIN" ]]; then
-    rm -f "$SSHD_DROPIN"; sshd_reload
+  if [[ -f "$SSHD_DROPIN" || -f "$OLD_DROPIN" ]]; then
+    rm -f "$SSHD_DROPIN" "$OLD_DROPIN"; sshd_reload
   fi
+  [[ "$(readlink "/etc/systemd/system/${UNIX_SOCK_UNIT}" 2>/dev/null)" == /dev/null ]] \
+    && systemctl unmask "$UNIX_SOCK_UNIT" >/dev/null 2>&1
   return 0
 }
 
