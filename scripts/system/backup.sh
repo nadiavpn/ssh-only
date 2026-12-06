@@ -45,6 +45,11 @@ if ! sqlite3 -cmd ".timeout 8000" "$AS_DB" ".backup '${work}/etc/ssh.db'" 2>/dev
 fi
 cp -f "$AS_DOMAIN_FILE" "$work/etc/" 2>/dev/null
 cp -f "$AS_BOTKEY" "$AS_CHATID" "$work/etc/" 2>/dev/null
+# REALITY keys: every REALITY client depends on them, so a restore on a new
+# server must bring the same ones back.
+if [[ -s "${AS_ETC}/xray/reality.conf" ]]; then
+  mkdir -p "$work/etc/xray"; cp -f "${AS_ETC}/xray/reality.conf" "$work/etc/xray/"
+fi
 # /etc/passwd, shadow and group are deliberately left out: they carried
 # root's password hash to Telegram every hour, and restoring them broke
 # system users. restore rebuilds customer accounts from the database.

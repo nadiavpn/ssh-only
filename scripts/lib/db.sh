@@ -11,6 +11,9 @@ __AS_DB_LOADED=1
 [[ -n "${__AS_COMMON_LOADED:-}" ]] || . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 AS_SQLITE_TIMEOUT=8000
+# Every protocol an account row may have. Databases made before Xray only
+# allowed 'ssh'; db_migrate_protocols rebuilds their table once.
+AS_PROTOCOLS_SQL="'ssh','vmess','vless','trojan','shadowsocks','noobzvpn'"
 
 db_exec() {
   local sql="$1"
@@ -42,9 +45,9 @@ CREATE TABLE IF NOT EXISTS meta (
 
 CREATE TABLE IF NOT EXISTS accounts (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  protocol     TEXT NOT NULL CHECK (protocol IN ('ssh')),
+  protocol     TEXT NOT NULL CHECK (protocol IN (${AS_PROTOCOLS_SQL})),
   username     TEXT NOT NULL,
-  secret       TEXT NOT NULL,                 -- password (ssh)
+  secret       TEXT NOT NULL,                 -- password, or UUID (vmess/vless)
   quota_bytes  INTEGER NOT NULL DEFAULT 0,    -- 0 = unlimited
   used_bytes   INTEGER NOT NULL DEFAULT 0,
   limit_ip     INTEGER NOT NULL DEFAULT 0,    -- 0 = unlimited
@@ -72,9 +75,50 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 INSERT OR IGNORE INTO meta(key,value) VALUES ('schema_version','1');
 " >/dev/null 2>&1
+  db_migrate_protocols
   chmod 600 "$AS_DB" 2>/dev/null
   [[ -f "${AS_DB}-wal" ]] && chmod 600 "${AS_DB}-wal" 2>/dev/null
   [[ -f "${AS_DB}-shm" ]] && chmod 600 "${AS_DB}-shm" 2>/dev/null
+}
+
+# SQLite cannot change a CHECK constraint in place: copy the rows into a
+# table with the new one, in one transaction, so a failure changes nothing.
+# Two processes racing here both rebuild; the second copy is identical.
+db_migrate_protocols() {
+  local sql
+  sql=$(db_query "SELECT sql FROM sqlite_master WHERE type='table' AND name='accounts';" 2>/dev/null) || return 0
+  [[ -n "$sql" && "$sql" != *"'vmess'"* ]] || return 0
+  # -bail: without it sqlite3 carries on after a failed statement, and the
+  # DROP TABLE would run even if the copy had failed.
+  sqlite3 -bail -cmd ".timeout ${AS_SQLITE_TIMEOUT}" "$AS_DB" "
+BEGIN IMMEDIATE;
+DROP TABLE IF EXISTS accounts_v2;
+CREATE TABLE accounts_v2 (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  protocol     TEXT NOT NULL CHECK (protocol IN (${AS_PROTOCOLS_SQL})),
+  username     TEXT NOT NULL,
+  secret       TEXT NOT NULL,
+  quota_bytes  INTEGER NOT NULL DEFAULT 0,
+  used_bytes   INTEGER NOT NULL DEFAULT 0,
+  limit_ip     INTEGER NOT NULL DEFAULT 0,
+  expired_at   INTEGER NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'active'
+                 CHECK (status IN ('active','suspended','expired','deleted')),
+  created_at   INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at   INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  note         TEXT NOT NULL DEFAULT '',
+  UNIQUE (protocol, username)
+);
+INSERT INTO accounts_v2 (id, protocol, username, secret, quota_bytes, used_bytes,
+                         limit_ip, expired_at, status, created_at, updated_at, note)
+  SELECT id, protocol, username, secret, quota_bytes, used_bytes,
+         limit_ip, expired_at, status, created_at, updated_at, note FROM accounts;
+DROP TABLE accounts;
+ALTER TABLE accounts_v2 RENAME TO accounts;
+CREATE INDEX IF NOT EXISTS idx_accounts_proto_status ON accounts(protocol,status);
+CREATE INDEX IF NOT EXISTS idx_accounts_expired ON accounts(expired_at);
+INSERT OR REPLACE INTO meta(key,value) VALUES ('schema_version','2');
+COMMIT;" >/dev/null 2>&1 || echo "db: could not extend the protocol list of ${AS_DB}" >&2
 }
 
 db_audit() {
@@ -95,11 +139,13 @@ db_account_exists() {
   [[ "$c" -gt 0 ]]
 }
 
+# SSH passwords only: ZiVPN logs in by password alone, so two SSH accounts
+# must not share one. An Xray UUID or password is a different namespace.
 db_secret_in_use() {
   local secret="$1"
   local c
   c=$(db_query "SELECT COUNT(*) FROM accounts
-                WHERE secret='$(sql_escape "$secret")' AND status!='deleted';")
+                WHERE protocol='ssh' AND secret='$(sql_escape "$secret")' AND status!='deleted';")
   [[ "$c" -gt 0 ]]
 }
 

@@ -105,6 +105,10 @@ reshap=$(svc_badge haproxy)
 resovpn=$(svc_badge openvpn-server@server-tcp-1194)
 ressd=$(svc_badge slowdns)
 resudp=$(svc_badge zivpn)
+# Xray is optional (installed from menu 16): show it only once it exists.
+resxray=""
+[[ -f /etc/systemd/system/xray.service ]] && resxray=$(svc_badge xray)
+xr_count() { local n; n=$(db_query "SELECT COUNT(*) FROM accounts WHERE protocol='$1' AND status='active';" 2>/dev/null); echo "${n:-0}"; }
 resdb=$(svc_badge dropbear)
 # HAProxy listening on 443 is what clients actually use for TLS; the unit can
 # be "active" while its binds failed, so the port itself is what gets shown.
@@ -139,6 +143,10 @@ ui_kv "Traffic"  "$ttoday / $tyest / $tmon  (day/yest/mon)"
 ui_rule
 # One SSH account covers every transport (ZiVPN uses the same password).
 printf " ${WHITE}%-12s${NC} ${CYAN}:${NC} ${GREEN}%s${NC} active ${WHITE}(SSH • UDP • SlowDNS)${NC}\n" "Accounts" "$ssh1"
+if [[ -n "$resxray" ]]; then
+  printf " ${WHITE}%-12s${NC} ${CYAN}:${NC} VMess ${GREEN}%s${NC} • VLESS ${GREEN}%s${NC} • Trojan ${GREEN}%s${NC} • SS ${GREEN}%s${NC}\n" \
+    "Xray" "$(xr_count vmess)" "$(xr_count vless)" "$(xr_count trojan)" "$(xr_count shadowsocks)"
+fi
 ui_rule
 # One service per line: the labels are already indented by lib/common.sh, so
 # they line up under the header like every other value on this screen.
@@ -151,12 +159,20 @@ ui_status "HAProxy 443" "$resport443"
 ui_status "OpenVPN"   "$resovpn"
 ui_status "SlowDNS"   "$ressd"
 ui_status "UDP ZiVPN" "$resudp"
+[[ -n "$resxray" ]] && ui_status "Xray" "$resxray"
 ui_rule
 ui_label "ACCOUNTS"
 ui_opt 1 "SSH • UDP • SlowDNS Panel"
 ui_opt 2 "Auto Bulk Create (SSH)"
 ui_opt 3 "Account Cleaner"
 ui_opt 4 "User Checker"
+ui_rule
+ui_label "XRAY (WS • REALITY • SLOWDNS)"
+ui_opt 12 "VMess"
+ui_opt 13 "VLESS"
+ui_opt 14 "Trojan"
+ui_opt 15 "Shadowsocks"
+ui_opt 16 "Xray Settings (install / REALITY)"
 ui_rule
 ui_label "SERVER"
 ui_opt 5 "System Menu"
@@ -194,6 +210,11 @@ case $mm in
 8) clear ; run_cc ; menu-host ;;
 9) clear ; run_cc ; menu-slowdns ;;
 11) clear ; run_cc ; menu-udpcustom ;;
+12) clear ; menu-xray vmess ;;
+13) clear ; menu-xray vless ;;
+14) clear ; menu-xray trojan ;;
+15) clear ; menu-xray shadowsocks ;;
+16) clear ; menu-xray settings ;;
 x|X) clear ; exit 0 ;;
 00) clear ; run_cc ; menu-banner ;;
 10) clear ; run_cc ; menu-update ;;

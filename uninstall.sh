@@ -37,7 +37,7 @@ fi
 
 echo "[1/8] Stopping and disabling services..."
 SERVICES=(
-    haproxy nginx dropbear ssh-ws slowdns badvpn zivpn squid
+    haproxy nginx dropbear ssh-ws slowdns badvpn zivpn squid xray
     autoexpire.timer limit-ip-ssh.timer backup.timer fixlog.timer clean.timer
     ssh-guard.timer
     openvpn-server@server-tcp-1194
@@ -53,6 +53,7 @@ rm -f /etc/systemd/system/ssh-ws.service
 rm -f /etc/systemd/system/slowdns.service
 rm -f /etc/systemd/system/badvpn.service
 rm -f /etc/systemd/system/zivpn.service
+rm -f /etc/systemd/system/xray.service
 rm -f /etc/systemd/system/dropbear.service
 rm -f /etc/systemd/system/autoexpire.timer   /etc/systemd/system/autoexpire.service
 rm -f /etc/systemd/system/limit-ip-ssh.timer /etc/systemd/system/limit-ip-ssh.service
@@ -110,6 +111,11 @@ rm -rf /etc/slowdns
 rm -rf /etc/badvpn
 rm -rf /etc/zivpn
 rm -f /usr/local/bin/zivpn
+# Xray (xray-setup): binary, geo files, config, logs and its system user.
+rm -f /usr/local/bin/xray
+rm -rf /usr/local/share/xray /usr/local/etc/xray /var/log/xray
+rm -f /etc/logrotate.d/xray
+getent passwd xray >/dev/null && userdel xray 2>/dev/null
 rm -f /var/log/ssh-ws.log
 rm -f /etc/rsyslog.d/00-ssh-only-secure.conf
 systemctl restart rsyslog 2>/dev/null
@@ -119,7 +125,8 @@ rm -rf /usr/local/sbin/lib
 for cmd in menu menu-ssh menu-system menu-backup menu-dropbear menu-host \
     add-ssh trial-ssh delete-ssh renew-ssh recovery-ssh cek-ssh config-ssh list-ssh limit-ip-ssh \
     add-bulk xp-ssh menu-slowdns clean menu-update menu-reinstall menu-udpcustom menu-banner menu-wildhttp menu-hardening diag backup restore fixlog change-domain change-dns change-timezone status set-telegram uninstall \
-    cek-user cert-deploy expire-all net-guard zivpn-sync squid-rules; do
+    cek-user cert-deploy expire-all net-guard zivpn-sync squid-rules \
+    haproxy-cfg menu-xray xray-setup xray-sync xp-xray limit-ip-xray; do
     rm -f "/usr/local/sbin/$cmd"
 done
 

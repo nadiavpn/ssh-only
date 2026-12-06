@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ========================================================
 # Project: Nadia VPN SSH Only
-# Description: Account lookup for SSH accounts (DB-driven)
+# Description: Account lookup (SSH and Xray accounts, DB-driven)
 # License: Apache License 2.0 (see LICENSE file)
 # Repository: https://github.com/nadiavpn/ssh-only
 # ========================================================
-. /usr/local/sbin/lib/account.sh
+. /usr/local/sbin/lib/xray.sh
 
 db_init
 domain=$(get_domain)
@@ -26,7 +26,11 @@ while IFS='|' read -r proto secret iplim qb exp status; do
   [[ -z "$proto" ]] && continue
   found=1
   [[ "$iplim" == "0" ]] && iplim="Unlimited"
-  ssh_print_cli "$user" "$secret" "$iplim" "$exp" "SSH ACCOUNT ($status)"
+  if [[ "$proto" == "ssh" ]]; then
+    ssh_print_cli "$user" "$secret" "$iplim" "$exp" "SSH ACCOUNT ($status)"
+  elif xr_proto_ok "$proto"; then
+    xr_print_cli "$proto" "$user" "$secret" "$iplim" "$exp" "$(xr_label "$proto" | tr a-z A-Z) ACCOUNT ($status)"
+  fi
 done < <(db_query "SELECT protocol, secret, limit_ip, quota_bytes,
                           datetime(expired_at,'unixepoch','localtime'), status
                    FROM accounts

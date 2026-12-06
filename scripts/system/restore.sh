@@ -9,7 +9,7 @@
 # checked here: its database reaches chpasswd, useradd and bash arithmetic
 # that run as root, so anything that is not plain data is refused.
 # ========================================================
-. /usr/local/sbin/lib/account.sh
+. /usr/local/sbin/lib/xray.sh
 
 require_root
 
@@ -82,8 +82,14 @@ check_db() {
   [[ "$(sqlite3 -readonly "$f" "PRAGMA quick_check;" 2>/dev/null)" == "ok" ]] \
     || { err "The backup database is damaged."; return 1; }
   for n in {1..31} 127; do ctl+=" OR instr(secret, char(${n})) > 0"; done
+  # Xray secrets reach JSON and share links: UUIDs for VMess/VLESS, the SSH
+  # password character set for Trojan/Shadowsocks/NoobzVPN.
   bad=$(sqlite3 -readonly "$f" "SELECT COUNT(*) FROM accounts WHERE
-          protocol IS NOT 'ssh'
+          protocol NOT IN (${AS_PROTOCOLS_SQL})
+          OR (protocol IN ('vmess','vless')
+              AND (length(secret) != 36 OR secret GLOB '*[^0-9a-f-]*'))
+          OR (protocol IN ('trojan','shadowsocks','noobzvpn')
+              AND (length(secret) NOT BETWEEN 6 AND 64 OR secret GLOB '*[^A-Za-z0-9._-]*'))
           OR status NOT IN ('active','suspended','expired','deleted')
           OR typeof(expired_at) != 'integer' OR expired_at < 0
           OR typeof(limit_ip) != 'integer' OR limit_ip < 0
@@ -151,6 +157,16 @@ restore_data() {
     if [[ "$v" =~ ^-?[0-9]+$ ]]; then printf '%s' "$v" >"$AS_CHATID"; chmod 600 "$AS_CHATID"
     else warn "Ignoring the backup's Telegram chat id: wrong format."; fi
   fi
+  # REALITY keys, checked like everything else before they are used.
+  if [[ -f "$work/etc/xray/reality.conf" ]]; then
+    if xr_reality_valid "$work/etc/xray/reality.conf"; then
+      mkdir -p "$XR_STATE"; chmod 700 "$XR_STATE"
+      install -m 0600 "$work/etc/xray/reality.conf" "$XR_REALITY"
+      ok "REALITY keys restored"
+    else
+      warn "Ignoring the backup's REALITY settings: not valid."
+    fi
+  fi
   # Older backups also hold /etc/passwd, shadow and group. Copying those over
   # the live files removed system users created since (haproxy, polkitd, ...)
   # and reset root's password, so they are ignored. Customer accounts are
@@ -187,6 +203,11 @@ if (( ${#orphans[@]} > 0 )); then
   fi
 fi
 zivpn_sync
+# Xray accounts and REALITY names (HAProxy routes the names).
+if xr_installed; then
+  xr_sync || warn "Xray config not rebuilt; run: xray-sync"
+  /usr/local/sbin/haproxy-cfg >/dev/null || warn "HAProxy config not rebuilt; run: haproxy-cfg"
+fi
 
 line
 ok "Restore complete."

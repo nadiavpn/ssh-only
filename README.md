@@ -36,6 +36,7 @@ Nadia VPN SSH Only management system for **Debian 13 (trixie)** and **Ubuntu 22.
   on the plain ports 80/8080/2082/8880. On port 80, `/.well-known/acme-challenge/`
   goes to nginx too, so certificates are issued and renewed without stopping
   anything.
+- **Xray (VMess, VLESS, Trojan, Shadowsocks)**: separate accounts per protocol, each with its own expiry and Limit IP (menu 12-15). WebSocket on every HAProxy port with any path that contains the protocol name (custom path), any Host/SNI (bug host) and an optional payload request first; REALITY on 443 for VLESS, Trojan and VMess; VLESS/Trojan/VMess over SlowDNS. See [Xray](#xray-vmess-vless-trojan-shadowsocks).
 - **Account Management**: Add SSH, Trial SSH (60m/2h/1d), Renew SSH, Delete SSH (soft-delete recovery), List SSH, Search & Config view, Recovery pass. One SSH account covers every transport: OpenSSH, Dropbear, WS/TLS, SlowDNS (forwards to Dropbear), BadVPN UDPGW and ZiVPN (same password).
 - **Auto Bulk Generator**: Generate multiple SSH accounts at once.
 - **Live Monitor & Enforcement**: Live session inspector with bandwidth correlation, strict IP limit enforcement (`limit-ip-ssh`), auto-expire daemon (`auto-expire`).
@@ -159,6 +160,9 @@ Download the client binary for your users via menu -> `7`.
 | Squid Proxy | 3128 (relays to this server only) |
 | ssh-ws REST API | 8081 (local only, see [net-guard](#net-guard)) |
 | UDP Custom (ziVPN) | udp 36712 by default (any port/range you set) |
+| Xray WS (VMess/VLESS/Trojan/SS) | 443, 447, 8443, 2083 (TLS); 80, 8080, 2082, 8880 |
+| Xray REALITY (VLESS/Trojan/VMess) | 443 (split by SNI before TLS) |
+| Xray internal | 10001-10007, 10443 (Xray), 10022, 10080, 10444 (HAProxy); 127.0.0.1 only |
 
 Not yet included (needs its own component): OHP (9080/9088).
 
@@ -201,8 +205,17 @@ Main menu:
 | 7 | Dropbear Manager |
 | 8 | Domain & Certificate |
 | 9 | SlowDNS (SSH over DNS) |
+| 11 | UDP Custom (ziVPN) |
+| 12 | VMess |
+| 13 | VLESS |
+| 14 | Trojan |
+| 15 | Shadowsocks |
+| 16 | Xray Settings (install / repair, REALITY SNI, status) |
 | 00 | Banner SSH (/etc/issue.net) |
 | 10 | Update Script (same as System -> 11) |
+
+Each Xray panel (12-15) has: create, trial (60m/2h/1d), delete, renew, list,
+details with share links, and live logins.
 
 System menu (`5`):
 
@@ -274,6 +287,94 @@ nobody is disconnected. It also runs after every automatic renewal, through
 `/etc/letsencrypt/renewal-hooks/deploy/ssh-only.sh`; the matching `pre` and
 `post` hooks stop and start HAProxy only for a certificate that was issued
 standalone.
+
+## Xray (VMess, VLESS, Trojan, Shadowsocks)
+
+Installed by the installer, or on an existing server from `menu` -> `16` ->
+`1` (`xray-setup install`). It downloads Xray-core v26.11.9 and refuses it
+unless the sha256 matches the value pinned in `scripts/lib/xray.sh`. Xray runs as
+the unprivileged `xray` user and listens on 127.0.0.1 only; HAProxy keeps
+every public port, so the SSH stack does not move.
+
+Accounts are separate per protocol (`protocol` column in the same database),
+with their own expiry and Limit IP. VMess and VLESS log in with a UUID, Trojan
+and Shadowsocks (`aes-128-gcm`) with a password. The Xray config
+(`/usr/local/etc/xray/config.json`) is rebuilt from the database
+(`xray-sync`) after every change, and the running Xray gets the same change
+through its API: creating, deleting, renewing, expiring or IP-locking an
+account disconnects nobody. A removed account cannot open new connections;
+ones already open last until the app closes them (apps open one per app
+connection, so that is soon). Xray is restarted only when something else in
+the config changes (REALITY names, a new panel version) or the API call
+fails. The API listens on a Unix socket (`/run/xray/api.sock`, directory mode
+0750, owner `xray`): customers' SSH tunnels reach TCP ports on 127.0.0.1, but
+not this socket. `xp-xray` syncs every minute, so a sync that failed once
+(Xray down, disk full) is retried and an expiry is never left unenforced.
+Usernames are unique per protocol ignoring case, as Xray compares them.
+
+**WebSocket (custom path, custom payload).** On 80/8080/2082/8880 and, after
+TLS, on 443/447/8443/2083, a request line whose path contains `vmess`,
+`vless`, `trojan` or `ss-ws`/`shadowsocks` goes to Xray; everything else
+still goes to the SSH WS engine. HAProxy rewrites the path to the inbound's
+own (`/vmess`, `/vless`, `/trojan-ws`, `/ss-ws`), so `/vmess`,
+`/apa-saja/vmess` and `/vmess-xyz?ed=2048` all work. Host and SNI are free (bug
+host). A dummy request sent first ("payload", e.g.
+`GET / HTTP/1.1[crlf]Host: bug.com[crlf][crlf]`) is answered `200` on the same
+connection, then the WebSocket request is served. Only the path of a request
+line counts: a `Host: vmess.example.com` header, the host of an absolute URI
+(`GET http://sg.trojan-vpn.id/`), a `CONNECT` line or a query string does not
+send SSH traffic to Xray.
+
+**REALITY on 443.** HAProxy reads the SNI before TLS: a REALITY name goes to
+Xray, anything else is TLS-terminated by HAProxy exactly as before. The
+inbound is VLESS (flow `xtls-rprx-vision`); a Trojan or VMess client over
+REALITY falls back from it to Trojan and then VMess. Xray's REALITY target is
+HAProxy's own TLS (`127.0.0.1:10444`), so a normal TLS client that happens to
+use a REALITY name (an SSH customer with the same bug host) still connects;
+it then runs through Xray, so prefer names your SSH customers do not use.
+While Xray is down, HAProxy sends REALITY names straight to its own TLS (a
+backup server), so those SSH customers keep connecting.
+Set the names in `menu` -> `16` -> `2`; the keys
+(`/etc/ssh-only/xray/reality.conf`) are made once and kept in backups, since
+every REALITY client depends on them. VMess over REALITY needs an Xray-core
+app.
+
+**SlowDNS.** dnstt forwards to HAProxy's `dns_mux` (127.0.0.1:10022) instead
+of straight to Dropbear: a stream that starts with `SSH-` (or sends nothing
+for 2 s) goes to Dropbear as before; anything else goes to Xray (VLESS, then
+Trojan, then VMess over plain TCP). Clients run `dnstt-client` to
+`127.0.0.1:2222` and use the SlowDNS link from the account details.
+
+**TLS certificate and `allowInsecure`.** The TLS links use SNI = the domain.
+Customers who put a bug host as SNI fail the certificate check unless the app
+is told otherwise, so every TLS link also carries:
+
+- `allowInsecure=1`, for apps on an Xray core older than v26.2.6 (v26.1.23 is
+  the last release that accepts it; later ones refuse it).
+- `vcn=<domain>` when the certificate is CA-signed (Let's Encrypt): newer apps
+  verify it against the domain whatever the SNI, and it survives renewals.
+- `pcs=<sha256>` when the certificate is self-signed: newer apps pin that
+  certificate. When a new certificate is installed (Let's Encrypt issued
+  later), hand out the links again (menu -> account details).
+
+`allowInsecure` only matters to apps. The server's Xray never reads it (HAProxy
+terminates TLS), so the server stays on the current release.
+
+Recent Xray cores in apps (v26.11.9 tested; v26.1.23 still allowed it) refuse
+VLESS and Trojan without TLS to a public address, so the VLESS/Trojan links
+for the HTTP ports (80, 8080, 2082, 8880) only work in older apps; newer ones
+use WS TLS or REALITY. VMess and Shadowsocks work on the HTTP ports in every
+app.
+
+**Limit IP.** `limit-ip-xray` (every minute, from `expire-all`) counts the
+client addresses each account used in the last 2 minutes of
+`/var/log/xray/access.log`. Over the limit, the account is locked for 15
+minutes, then unlocked by `xp-xray`. Addresses come from `X-Forwarded-For`,
+set by HAProxy (a client's own header is dropped), and from the PROXY protocol
+on REALITY; SlowDNS traffic comes from 127.0.0.1 and is not counted.
+
+Customers cannot reach this server's local services through Xray: private and
+loopback addresses are blocked in Xray's routing.
 
 ## Security hardening
 

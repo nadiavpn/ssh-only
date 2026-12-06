@@ -48,8 +48,8 @@ recover() {
   local pass nologin created=0
   pass=$(db_query "SELECT secret FROM accounts WHERE protocol='ssh' AND username='$(sql_escape "$user")' ORDER BY updated_at DESC LIMIT 1;")
   [[ -n "$pass" ]] || { err "No stored password for '$user'."; return 1; }
-  if db_query "SELECT COUNT(*) FROM accounts WHERE secret='$(sql_escape "$pass")' AND status!='deleted'
-               AND NOT (protocol='ssh' AND username='$(sql_escape "$user")');" | grep -qv '^0$'; then
+  if db_query "SELECT COUNT(*) FROM accounts WHERE protocol='ssh' AND secret='$(sql_escape "$pass")'
+               AND status!='deleted' AND username!='$(sql_escape "$user")';" | grep -qv '^0$'; then
     warn "Another account uses the same password; on ZiVPN both log in as one."
   fi
   if id "$user" &>/dev/null; then

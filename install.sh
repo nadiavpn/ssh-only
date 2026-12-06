@@ -689,7 +689,7 @@ if [[ -f "/usr/local/sbin/menu" ]]; then
   if [[ "$menu_choice" == "1" ]]; then
     # This installer calls these helpers further down; an older install may
     # not have them, so skipping would leave the API open or Squid unchanged.
-    for helper in net-guard cert-deploy zivpn-sync squid-rules; do
+    for helper in net-guard cert-deploy zivpn-sync squid-rules haproxy-cfg xray-setup; do
       if [[ ! -x "/usr/local/sbin/${helper}" ]]; then
         print_warn "${helper} is missing; updating the menu scripts anyway."
         menu_install_logic
@@ -1421,84 +1421,12 @@ haproxy_install_logic() {
   chmod 600 /etc/haproxy/haproxy.pem
   cp -f /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.bak-hap 2>/dev/null
 
-  # Derive the SNI names served by this host (apex + www).
-
-  cat >/etc/haproxy/haproxy.cfg <<EOF
-global
-    log /dev/log local0
-    maxconn ${HA_MAXCONN}
-    user haproxy
-    group haproxy
-    daemon
-    tune.ssl.default-dh-param 2048
-
-defaults
-    log global
-    mode tcp
-    option tcplog
-    timeout connect 5s
-    timeout client 30m
-    timeout server 30m
-
-frontend http_in
-    bind *:80
-    bind *:8080
-    bind *:2082
-    bind *:8880
-    mode tcp
-    tcp-request inspect-delay 500ms
-    tcp-request content accept if { req.len gt 0 }
-    # req.payload(0,0) is whatever has arrived. The old rules asked for a
-    # fixed length, req.payload(0,512), which never matched a request shorter
-    # than that, so ACME challenges used to reach the WS engine.
-    acl is_acme req.payload(0,0) -m beg "GET /.well-known/acme-challenge/" "HEAD /.well-known/acme-challenge/"
-    acl is_web  req.payload(0,0) -m beg "GET /nadia/" "HEAD /nadia/"
-    # nginx serves the ACME webroot and the OpenVPN profile downloads.
-    use_backend nginx_http if is_acme or is_web
-    # Everything else (WebSocket, wild/odd payloads, blocking ISPs) goes
-    # straight to the WS engine, bypassing nginx's strict HTTP parser.
-    default_backend ssh_ws
-
-frontend tls_in
-    bind *:443  ssl crt /etc/haproxy/haproxy.pem alpn http/1.1
-    bind *:447  ssl crt /etc/haproxy/haproxy.pem
-    bind *:8443 ssl crt /etc/haproxy/haproxy.pem
-    bind *:2083 ssl crt /etc/haproxy/haproxy.pem
-    mode tcp
-    # TLS is terminated here, so these rules see the decrypted stream. Start
-    # routing as soon as the client has sent anything: the old rules waited
-    # for a ClientHello that never comes after termination, which held every
-    # TLS connection for the full 500ms.
-    tcp-request inspect-delay 500ms
-    tcp-request content accept if { req.len gt 0 }
-
-    # Direct SSH over TLS: the decrypted stream starts with "SSH-" -> Dropbear.
-    # This is the "SSH SSL / SSH Direct" mode the VPN apps offer.
-    acl is_direct_ssh req.payload(0,4) -m str SSH-
-    acl is_web        req.payload(0,0) -m beg "GET /nadia/" "HEAD /nadia/"
-
-    use_backend ssh_direct if is_direct_ssh
-    use_backend nginx_http if is_web
-    # Everything else goes to the WS engine, the same as on port 80: it takes
-    # any payload, while nginx answered "HTTP/69" and the like with 505.
-    default_backend ssh_ws
-
-backend nginx_http
-    mode tcp
-    server nginx_node 127.0.0.1:81 send-proxy check
-
-backend ssh_ws
-    mode tcp
-    server ws_node 127.0.0.1:8888 check
-
-backend ssh_direct
-    mode tcp
-    server dropbear_node 127.0.0.1:109 check
-EOF
-
-  # Validate before using it; a broken config would take 443 down.
+  # haproxy-cfg (scripts/system/haproxy-cfg.sh) writes the routing for SSH,
+  # and for Xray once xray-setup has installed it. It validates the new file
+  # with "haproxy -c" and keeps the old one if that fails, so a broken config
+  # never takes 443 down.
   mkdir -p /run/haproxy
-  if ! haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1; then
+  if ! HA_MAXCONN="${HA_MAXCONN}" /usr/local/sbin/haproxy-cfg --no-reload; then
     print_error "HAProxy config failed validation; restoring the previous one."
     if [[ -f /etc/haproxy/haproxy.cfg.bak-hap ]]; then
       cp -f /etc/haproxy/haproxy.cfg.bak-hap /etc/haproxy/haproxy.cfg
@@ -2129,6 +2057,18 @@ EOF
 print_info "Installing SlowDNS (DNSTT) and UDP Custom (zivpn)..."
 slowdns_auto_install
 udpcustom_auto_install
+
+# --- Xray: VMess, VLESS, Trojan, Shadowsocks (WS + REALITY + SlowDNS) ---
+# xray-setup (scripts/xray/xray-setup.sh) downloads the pinned release and
+# checks its sha256, runs Xray unprivileged on 127.0.0.1, rewrites the
+# HAProxy routes (haproxy-cfg) and points SlowDNS at HAProxy's dns_mux.
+# Optional like SlowDNS: a failure is reported and the install carries on.
+print_info "Installing Xray (VMess, VLESS, Trojan, Shadowsocks, REALITY)..."
+if /usr/local/sbin/xray-setup install; then
+  print_success "Xray ready: accounts in menu 12-15, settings in menu 16."
+else
+  print_warn "Xray not installed; retry from menu -> 16 -> 1."
+fi
 
 # --- Squid Proxy (3128) ---
 # Customers use 3128 to reach the SSH services on THIS server (payloads).

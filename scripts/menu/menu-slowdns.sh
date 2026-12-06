@@ -19,7 +19,13 @@ SD_UNIT="/etc/systemd/system/slowdns.service"
 SD_PORT="53"            # primary: public udp/53 (the NS delegation target)
 SD_PORT2="5300"         # secondary: udp/5300, redirected to PORT by net-guard
 SD_PORTS="${SD_PORT} ${SD_PORT2}"
-SD_FWD="127.0.0.1:109"  # forward to Dropbear
+# Forward target: Dropbear, or HAProxy's dns_mux once Xray is installed
+# (it hands SSH streams to Dropbear and the rest to Xray; see lib/xray.sh).
+if grep -qs '^frontend dns_mux' /etc/haproxy/haproxy.cfg; then
+  SD_FWD="127.0.0.1:10022"
+else
+  SD_FWD="127.0.0.1:109"
+fi
 # Static dnstt builds (net2share mirrors upstream bamsoftware dnstt)
 SD_RELEASE_BASE="https://github.com/net2share/dnstt/releases/download/latest"
 
@@ -175,7 +181,11 @@ sd_show_client_config() {
   ui_kv "NS / Zone"  "$dom"  "$CYAN"
   ui_kv "Server IP"  "$ip"   "$CYAN"
   ui_kv "Port"       "53, 5300 (udp)" "$CYAN"
-  ui_kv "Forward"    "$SD_FWD (Dropbear)" "$CYAN"
+  if [[ "$SD_FWD" == "127.0.0.1:109" ]]; then
+    ui_kv "Forward"    "$SD_FWD (Dropbear)" "$CYAN"
+  else
+    ui_kv "Forward"    "$SD_FWD (HAProxy: SSH + Xray)" "$CYAN"
+  fi
   ui_rule
   ui_label "PUBLIC KEY"
   echo -e " ${GREEN}${pk}${NC}"

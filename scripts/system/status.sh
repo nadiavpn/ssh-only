@@ -15,6 +15,7 @@ ROWS=(
   "slowdns|SlowDNS (DNSTT)|53, 5300 udp"
   "badvpn|BadVPN UDPGW|7300"
   "zivpn|UDP Custom (ziVPN)|udp"
+  "xray|Xray core|80, 443 (via HAProxy)"
   "sshd|OpenSSH|22, 3303, 222, 2269, 777, 444, 555, 999"
   "ssh|OpenSSH (debian unit)|-"
   "openvpn-server@server-tcp-1194|OpenVPN TCP|1194"
@@ -62,7 +63,7 @@ show_status() {
     IFS='|' read -r unit label port <<< "$row"
     if ! unit_installed "$unit"; then
       case "$unit" in
-        autoexpire*|backup*|fixlog*|limit-ip-*) continue ;;
+        autoexpire*|backup*|fixlog*|limit-ip-*|xray) continue ;;
       esac
     fi
     ((i++))
