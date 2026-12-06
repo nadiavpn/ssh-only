@@ -89,8 +89,18 @@ EOF
   ui_back
 }
 
+# What sshd really applies to root from an outside address: a drop-in in
+# sshd_config.d (read first, e.g. a provider's 50-cloud-init.conf) wins over
+# sshd_config. without-password is the old name of prohibit-password.
+hs_root_login_effective() {
+  mkdir -p /run/sshd
+  sshd -T -C user=root,host=example.invalid,addr=203.0.113.5 2>/dev/null \
+    | awk '$1 == "permitrootlogin" { print ($2 == "without-password") ? "prohibit-password" : $2; exit }'
+}
+
 hs_root_login_status() {
-  local v; v=$(grep -iE '^[[:space:]]*PermitRootLogin' /etc/ssh/sshd_config 2>/dev/null | awk '{print $2}' | head -1)
+  local v; v=$(hs_root_login_effective)
+  [[ -n "$v" ]] || v=$(grep -iE '^[[:space:]]*PermitRootLogin' /etc/ssh/sshd_config 2>/dev/null | awk '{print $2}' | head -1)
   echo "${v:-default (prohibit-password)}"
 }
 
@@ -143,6 +153,13 @@ hs_root_login_change() {
   rm -f /etc/ssh/sshd_config.bak-hardening
 
   if systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; then
+    local eff; eff=$(hs_root_login_effective)
+    if [[ -n "$eff" && "$eff" != "$want" ]]; then
+      warn "sshd_config diubah, tetapi sshd masih memakai PermitRootLogin ${eff}:"
+      warn "file lain yang dibaca lebih dulu menentukannya. Ubah juga di:"
+      grep -lisE '^PermitRootLogin' /etc/ssh/sshd_config.d/*.conf 2>/dev/null | sed 's/^/    /'
+      ui_back; return
+    fi
     ok "PermitRootLogin diset ke '${want}' dan sshd direstart."
   else
     err "sshd gagal restart. Cek: /var/log/ssh-only-restart.log"

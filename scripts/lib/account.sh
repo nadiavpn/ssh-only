@@ -199,11 +199,15 @@ acc_ssh_kick() {
     fi
   done < <(
     { journalctl -q -t dropbear --since "-8 days" -o short-unix --no-pager \
-        --grep "Password auth succeeded for '" 2>/dev/null \
-        | sed -nE "s/^([0-9]+)[.0-9]* .*dropbear\[([0-9]+)\]: Password auth succeeded for '([A-Za-z0-9_]+)'.*/\1 \2 \3/p"
+        --grep "^Password auth succeeded for '" 2>/dev/null \
+        | sed -nE "s/^([0-9]+)[.0-9]* [^ ]+ dropbear\[([0-9]+)\]: Password auth succeeded for '([A-Za-z0-9_]+)' from .*/\1 \2 \3/p"
+      re="^[^]]* dropbear\\[([0-9]+)\\]: Password auth succeeded for '([A-Za-z0-9_]+)' from "
       grep -hsF "Password auth succeeded for '" /var/log/auth.log /var/log/auth.log.1 \
         | while IFS= read -r line; do
-            [[ "$line" =~ dropbear\[([0-9]+)\]:\ Password\ auth\ succeeded\ for\ \'([A-Za-z0-9_]+)\' ]] || continue
+            # Anchored on the first "IDENT[PID]:" of the line: Dropbear logs a
+            # client's version string verbatim ("Incompatible remote version
+            # '...'"), which could otherwise carry a forged login line.
+            [[ "$line" =~ $re ]] || continue
             pid=${BASH_REMATCH[1]}; u=${BASH_REMATCH[2]}
             [[ -n "${live[$pid]:-}" ]] || continue
             # RFC 3339 ("2026-12-06T05:59:39.49+07:00 host ...") or classic
@@ -286,9 +290,14 @@ _acc_ssh_delete() {
     db_set_status "ssh" "$user" "${prev:-active}"
     err "'$user' is a system user, not a customer account; nothing deleted"; return 1
   fi
+  # Password locked first: an app that reconnects at once must not log in
+  # again between the kick and userdel (Dropbear never checks again).
+  id "$user" &>/dev/null && usermod -L "$user" >/dev/null 2>&1
   # Kick only this customer; restarting Dropbear dropped every customer.
   acc_ssh_kick "$user"
   if id "$user" &>/dev/null && ! userdel --force "$user" >/dev/null 2>&1; then
+    # Unlocked again only if it was open: a locked account stays locked.
+    [[ "${prev:-active}" == "active" ]] && usermod -U "$user" >/dev/null 2>&1
     db_set_status "ssh" "$user" "${prev:-active}"
     err "userdel failed for '$user'; account not deleted"; return 1
   fi

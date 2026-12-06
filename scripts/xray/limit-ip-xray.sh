@@ -13,7 +13,8 @@
 # connection), and nobody else is disconnected.
 # Addresses come from X-Forwarded-For (WebSocket, set by HAProxy) and the
 # PROXY protocol (REALITY). Connections from 127.0.0.1 (local tests) are
-# not counted.
+# not counted. Cloudflare's addresses (CDN and Onering customers) count as
+# one: the edge, not the customer, is what this server sees.
 # ========================================================
 . /usr/local/sbin/lib/xray.sh
 
@@ -32,10 +33,13 @@ declare -A SEEN
 while read -r em n; do
   [[ -n "$em" && "$n" =~ ^[0-9]+$ ]] && SEEN[$em]=$n
 done < <(
-  tail -n 50000 "$XR_ACCESS_LOG" 2>/dev/null | awk -v c="$cutoff" -v t="$upto" '
+  tail -n 50000 "$XR_ACCESS_LOG" 2>/dev/null \
+    | awk -v c="$cutoff" -v t="$upto" -v cdn4="$AS_CDN4" -v cdn6="$AS_CDN6" "${AS_CDN_AWK}"'
     $3 == "from" && $5 == "accepted" && ($1 " " substr($2, 1, 8)) >= c && ($1 " " substr($2, 1, 8)) <= t {
       ip = $4; sub(/^(tcp|udp):/, "", ip); sub(/:[0-9]+$/, "", ip); gsub(/[][]/, "", ip)
       em = ""; for (i = 6; i <= NF; i++) if ($i == "email:") em = $(i + 1)
+      # Behind the CDN one client shows up from many edge addresses.
+      if (is_cdn(ip)) ip = "cdn"
       if (em != "" && ip != "127.0.0.1" && ip != "::1") print em, ip
     }' | sort -u | awk '{ c[$1]++ } END { for (e in c) print e, c[e] }'
 )

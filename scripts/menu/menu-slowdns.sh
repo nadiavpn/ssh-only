@@ -22,11 +22,16 @@ SD_PORTS="${SD_PORT} ${SD_PORT2}"
 # Forward target: Dropbear, or HAProxy's dns_mux where it still exists
 # (servers set up while Xray rode on SlowDNS; haproxy-cfg keeps it only
 # while SlowDNS forwards there, and it hands every stream to Dropbear).
-if grep -qs '^frontend dns_mux' /etc/haproxy/haproxy.cfg; then
-  SD_FWD="127.0.0.1:10022"
-else
-  SD_FWD="127.0.0.1:109"
-fi
+# Picked again after Uninstall: haproxy-cfg then drops dns_mux, and an
+# Install in the same menu session must not write the dead target.
+sd_pick_fwd() {
+  if grep -qs '^frontend dns_mux' /etc/haproxy/haproxy.cfg; then
+    SD_FWD="127.0.0.1:10022"
+  else
+    SD_FWD="127.0.0.1:109"
+  fi
+}
+sd_pick_fwd
 # dnstt-server: upstream v1.20260501.0 built by this project (see
 # bin/dnstt/README.md; it no longer stops answering after a sendto error).
 # dnstt-client: net2share's static build of the previous release; the
@@ -193,7 +198,9 @@ sd_fw_del() { :; }
 # --------------------------------------------------------
 sd_show_client_config() {
   local dom pk ip
-  dom="$(sd_domain)"; pk="$(sd_public_key)"; ip="$(get_ip)"
+  dom="$(sd_domain)"; pk="$(sd_public_key)"
+  # The A record and the host customers type: the public IPv4.
+  ip="$(get_public_ip)"; [[ -n "$ip" ]] || ip="$(get_ip)"
   clear
   ui_header "SLOWDNS CLIENT CONFIG"
   if [[ -z "$dom" || -z "$pk" ]]; then
@@ -348,7 +355,7 @@ sd_control() {
     ui_rule
     ui_opt 0 "Back"
     ui_foot
-    read -rp " Select action : " a
+    read -rp " Select action : " a || return
     case "$a" in
       1) if systemctl start slowdns; then ok "Started."; else err "Failed."; fi; sleep 1 ;;
       2) if systemctl stop slowdns; then ok "Stopped."; else err "Failed."; fi; sleep 1 ;;
@@ -392,6 +399,7 @@ sd_uninstall() {
   # haproxy-cfg the dns_mux frontend (a reload, not a restart).
   [[ -x /usr/local/sbin/net-guard ]] && /usr/local/sbin/net-guard >/dev/null 2>&1
   [[ -x /usr/local/sbin/haproxy-cfg ]] && /usr/local/sbin/haproxy-cfg >/dev/null 2>&1
+  sd_pick_fwd
   ok "SlowDNS removed."
   sleep 1
 }

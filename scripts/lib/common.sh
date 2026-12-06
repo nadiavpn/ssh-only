@@ -126,6 +126,42 @@ get_public_ip() {
   echo "$ip"
 }
 
+# Cloudflare's published ranges (www.cloudflare.com/ips-v4, ips-v6); the
+# same list as CDN4/CDN6 in ip-ban.sh. A customer behind the CDN (WS CDN,
+# Onering) reaches this server from many edge addresses at once (seen: one
+# account, about 200 in a minute), so an IP limit counts them as one.
+AS_CDN4="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18
+  108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17
+  162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22"
+AS_CDN6="2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32
+  2a06:98c0::/29 2c0f:f248::/32"
+# awk functions for the same test: is_cdn(ADDR) is 1 for a Cloudflare
+# address. Use: awk -v cdn4="$AS_CDN4" -v cdn6="$AS_CDN6" "${AS_CDN_AWK}"'...'
+# (every IPv6 range is /32 or wider, so the first 32 bits decide; no {n,m}
+# in the regexes: older mawk has no intervals).
+AS_CDN_AWK='
+function cdn_hex(s,   i, v) { v = 0; s = tolower(s)
+  for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
+  return v }
+function cdn_v4(a,   o) { if (split(a, o, ".") != 4) return -1
+  return ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4] }
+function cdn_v6(a,   h) { if (a !~ /^[0-9a-fA-F]+:[0-9a-fA-F]*:/) return -1
+  split(a, h, ":"); if (length(h[1]) > 4 || length(h[2]) > 4) return -1
+  return cdn_hex(h[1]) * 65536 + cdn_hex(h[2]) }
+function cdn_load(list, v6,   p, i, n, q) { n = split(list, p, /[ \t\n,]+/)
+  for (i = 1; i <= n; i++) { if (p[i] == "" || split(p[i], q, "/") != 2) continue
+    cdn_n++; cdn_net[cdn_n] = v6 ? cdn_v6(q[1]) : cdn_v4(q[1]); cdn_blk[cdn_n] = 2 ^ (32 - q[2]); cdn_six[cdn_n] = v6 } }
+function is_cdn(a,   x, v6, i) {
+  if (!cdn_ready) { cdn_ready = 1; cdn_load(cdn4, 0); cdn_load(cdn6, 1) }
+  sub(/^::ffff:/, "", a)
+  if (a ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { v6 = 0; x = cdn_v4(a) }
+  else if (a ~ /:/) { v6 = 1; x = cdn_v6(a) } else return 0
+  if (x < 0) return 0
+  for (i = 1; i <= cdn_n; i++)
+    if (cdn_six[i] == v6 && int(x / cdn_blk[i]) == int(cdn_net[i] / cdn_blk[i])) return 1
+  return 0 }
+'
+
 # --- Validation ---
 valid_username() { [[ "$1" =~ ^[a-zA-Z0-9_]{3,32}$ ]]; }
 valid_prefix()   { [[ "$1" =~ ^[a-zA-Z0-9_]{1,16}$ ]]; }
@@ -159,6 +195,8 @@ asset_sha256() {
     dnstt-server-linux-arm64) echo "463e5f56bbb21c74028bbd32b9c22f9a3a5e52a3120f92e51a8c5dd6e6bff2d2" ;;
     dnstt-client-linux-amd64) echo "ac260d65cb5805190ce9cce248075567e96f7da9b320666f5b9fdf58b802e2e1" ;;
     dnstt-client-linux-arm64) echo "c439c05bea5b591bf888ad91dd1d0baa1570fa7991ff647cdfb42209bf87eb30" ;;
+    # nadiavpn/sshws commit 85f8f0f: the wild-HTTP engine (pure C), amd64
+    ssh-ws-wild-amd64)        echo "04ee290e8b00c3e1f6e9c048879152df963158f26cf29377384a0ae1a43ebfaf" ;;
     *) return 1 ;;
   esac
 }
@@ -235,9 +273,13 @@ _tg_raw() {
   } | curl -s --max-time 25 -X POST --config - 2>/dev/null
 }
 
+# Capped: the minute jobs send these, and a flood wait of many minutes
+# would hold back every job after them (expiry, quota, locks).
 _tg_retry_after() {
   local n; n=$(printf '%s' "$1" | grep -o '"retry_after":[0-9]\+' | grep -o '[0-9]\+')
-  [[ "$n" =~ ^[0-9]+$ ]] && echo "$n" || echo 2
+  [[ "$n" =~ ^[0-9]+$ ]] || n=2
+  (( 10#$n > 30 )) && n=30
+  echo "$n"
 }
 
 # Telegram refuses a message over 4096 characters. A longer one (an Xray

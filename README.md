@@ -187,7 +187,9 @@ x86_64). It answers a normal WebSocket upgrade and any odd payload (any
 method, path and HTTP version, e.g. `GET /cdn-cgi/trace HTTP/69`) with 101 and
 connects it to Dropbear 109. The installer puts it in place automatically on
 amd64; other architectures keep the standard Go engine
-(`SSH_ONLY_WILD=0 ./install.sh` also keeps it).
+(`SSH_ONLY_WILD=0 ./install.sh` also keeps it). It is downloaded from a fixed
+`nadiavpn/sshws` commit and checked against its sha256 (`asset_sha256`, in
+`install.sh` and `lib/common.sh`): a new engine build needs both bumped.
 
 HAProxy sends every port to it (`default_backend ssh_ws` -> 127.0.0.1:8888):
 plain 80/8080/2082/8880 and, after TLS, 443/447/8443/2083.
@@ -436,7 +438,11 @@ client addresses each account used in the last 2 minutes of
 minutes, then unlocked by `xp-xray`. Addresses come from `X-Forwarded-For`,
 set by HAProxy (a client's own header is dropped), from the PROXY protocol
 (REALITY, TCP, HTTPUpgrade) and from the packets themselves (mKCP);
-connections from 127.0.0.1 (local tests) are not counted.
+connections from 127.0.0.1 (local tests) are not counted. Cloudflare's
+addresses count as one: a customer behind the CDN (WS CDN, Onering) arrives
+from many edge addresses at once (one account showed about 200 in a
+minute), so devices behind the CDN cannot be told apart. `limit-ip-ssh`
+does the same for SSH over the CDN.
 
 **Quota.** Xray counts each account's traffic (StatsService). `quota-xray`
 (every minute, from `expire-all`) adds it to the account and locks an account
@@ -535,7 +541,7 @@ and fields as the Potato Tunneling API (`/vps/sshvpn`, `/vps/vmessall`,
 `/vps/rekeywireguard/{username}`, ...) and `/vps/info`.
 
 Install it from `menu` -> `16` -> `1`, then add your website server's IP
-(`17` -> `4`). Documentation with every endpoint (Swagger UI, try-it-out):
+(`16` -> `4`). Documentation with every endpoint (Swagger UI, try-it-out):
 `https://<domain>/vps/docs/index.html`.
 
 - **Base URL**: `https://<domain>/vps/` or `http://<domain>/vps/`, on every

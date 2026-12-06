@@ -32,25 +32,36 @@ repo_latest_commit() {
 # $2 is the commit being deployed; it is what /etc/ssh-only/.commit records.
 # Returns non-zero if any file failed to install; .commit is then left alone,
 # since it would name a revision that is not (fully) deployed.
+# One file, replaced by a rename: the minute jobs and the API source these
+# files at any moment, and "install" alone rewrites the target in place, so
+# they could read half a library.
+put_file() {  # MODE SRC DEST
+  local tmp="${3}.new.$$"
+  if install -m "$1" "$2" "$tmp" && mv -f "$tmp" "$3"; then return 0; fi
+  rm -f "$tmp"; err "Could not install $3"; return 1
+}
+
 deploy_from_dir() {
   local srcdir="$1" sha="${2:-}" failed=0 file name
   [[ -d "$srcdir/scripts/lib" ]] || { err "Invalid source package (no scripts/lib)."; return 1; }
 
   mkdir -p /usr/local/sbin/lib
-  install -m 0644 "$srcdir/scripts/lib/"*.sh /usr/local/sbin/lib/ || failed=1
+  for file in "$srcdir/scripts/lib/"*.sh; do
+    put_file 0644 "$file" "/usr/local/sbin/lib/$(basename "$file")" || failed=1
+  done
 
   # Not a pipe: a "while" at the end of a pipe runs in a subshell, and its
   # failures never reached the caller.
   while IFS= read -r file; do
     name=$(basename "$file" .sh)
-    install -m 0755 "$file" "/usr/local/sbin/$name" || failed=1
+    put_file 0755 "$file" "/usr/local/sbin/$name" || failed=1
   done < <(find "$srcdir/scripts" -type f -name '*.sh' ! -path '*/lib/*')
 
   if [[ -f "$srcdir/scripts/menu/menu.sh" ]]; then
-    install -m 0755 "$srcdir/scripts/menu/menu.sh" /usr/local/sbin/menu || failed=1
+    put_file 0755 "$srcdir/scripts/menu/menu.sh" /usr/local/sbin/menu || failed=1
   fi
   if [[ -f "$srcdir/uninstall.sh" ]]; then
-    install -m 0755 "$srcdir/uninstall.sh" /usr/local/sbin/uninstall || failed=1
+    put_file 0755 "$srcdir/uninstall.sh" /usr/local/sbin/uninstall || failed=1
   fi
 
   if (( failed )); then
@@ -114,6 +125,10 @@ post_update() {
   if [[ -f "$db_unit" ]] && grep -q '^ExecStart=/usr/sbin/dropbear ' "$db_unit" \
      && ! grep -qE '^ExecStart=/usr/sbin/dropbear .*-k( |$)' "$db_unit"; then
     sed -i 's|^ExecStart=/usr/sbin/dropbear |ExecStart=/usr/sbin/dropbear -k |' "$db_unit" && systemctl daemon-reload
+  fi
+  # ...and no blank-password logins (-B; every account has a password).
+  if [[ -f "$db_unit" ]] && grep -qE '^ExecStart=/usr/sbin/dropbear .*-B( |$)' "$db_unit"; then
+    sed -i -E '/^ExecStart=\/usr\/sbin\/dropbear /s/ -B( |$)/\1/' "$db_unit" && systemctl daemon-reload
   fi
   # Squid's cache manager closed to customers' tunnels (only when Debian's
   # line is still there; "squid -k reconfigure" keeps clients connected, and

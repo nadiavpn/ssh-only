@@ -61,13 +61,21 @@ have_nft() { command -v nft >/dev/null 2>&1; }
 
 # Print the API allow-list from the config, split by address family.
 # Anything that is not a plain address or CIDR is rejected, so nothing from
-# the config can be read as nft syntax.
+# the config can be read as nft syntax. A typo (300.1.1.1, 1.2.3.4/33) is
+# skipped too: nft would refuse the whole table over it, and after a reboot
+# nothing at all would guard 8081 and the loopback ports.
 api_allow() {
   local fam="$1" a API_ALLOW=""
   [[ -f "$CONF" ]] && API_ALLOW=$(grep -E '^API_ALLOW=' "$CONF" | tail -1 | cut -d= -f2- | tr -d "\"'")
   for a in $API_ALLOW; do
-    if [[ "$fam" == 4 && "$a" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]]; then echo "$a"
-    elif [[ "$fam" == 6 && "$a" =~ ^[0-9A-Fa-f:]+(/[0-9]{1,3})?$ && "$a" == *:* ]]; then echo "$a"
+    if [[ "$fam" == 4 && "$a" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]]; then :
+    elif [[ "$fam" == 6 && "$a" =~ ^[0-9A-Fa-f:]+(/[0-9]{1,3})?$ && "$a" == *:* ]]; then :
+    else continue
+    fi
+    if python3 -I -c 'import ipaddress, sys; ipaddress.ip_network(sys.argv[1], strict=False)' "$a" 2>/dev/null; then
+      echo "$a"
+    else
+      echo "net-guard: API_ALLOW entry '${a}' is not a valid address; skipped" >&2
     fi
   done
 }

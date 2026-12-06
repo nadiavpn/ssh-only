@@ -47,13 +47,20 @@ run_lib() {
   OUT=$(cat "$tmp"); rm -f "$tmp"
   (( rc == 0 )) && return 0
   msg=$(grep -a '\[ERROR\]' <<<"$OUT" | tail -1 | sed 's/^.*\[ERROR\] *//')
-  [[ -n "$msg" ]] || msg="request failed"
+  # The codes the libraries mean are kept as they are. Anything else is told
+  # apart by its message; with no [ERROR] line at all (a database or sync
+  # step failed) it is a server fault, so a website may retry it.
   case "$rc" in
-    4) code=404 ;; 9) code=409 ;; 8) code=400 ;;
-    *) code=400 ;;
+    4) fail 404 "${msg:-account not found}" ;;
+    9) fail 409 "${msg:-username already exists}" ;;
+    8) [[ "$msg" == *"already"* ]] && fail 409 "$msg"
+       fail 400 "${msg:-invalid password}" ;;
   esac
+  [[ -n "$msg" ]] || fail 500 "request failed on the server"
+  code=400
   [[ "$msg" == *"already"* ]] && code=409
-  [[ "$msg" == *"failed"* || "$msg" == *"did not"* || "$msg" == *"cannot"* ]] && code=500
+  [[ "$msg" == *"failed"* || "$msg" == *"did not"* || "$msg" == *"cannot"* || "$msg" == *"could not"* \
+     || "$msg" == *"no free address"* ]] && code=500
   [[ "$msg" == *"still running"* ]] && code=503
   fail "$code" "$msg"
 }

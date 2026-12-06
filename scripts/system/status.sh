@@ -42,7 +42,7 @@ ROWS=(
 # critical because stopping it removes those rules.
 is_critical() {
   case "$1" in
-    sshd|haproxy|nginx|dropbear|ssh-ws|net-guard) return 0 ;;
+    sshd|ssh|haproxy|nginx|dropbear|ssh-ws|net-guard) return 0 ;;
     *) return 1 ;;
   esac
 }

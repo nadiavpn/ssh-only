@@ -326,7 +326,10 @@ uc_show() {
     warn "UDP Custom belum terpasang."
     ui_back; return
   fi
-  ui_kv "Host / IP"  "$(get_ip)"
+  # What the customer types: the public IPv4 (get_ip may be a private one
+  # behind NAT).
+  local ip; ip=$(get_public_ip); [[ -n "$ip" ]] || ip=$(get_ip)
+  ui_kv "Host / IP"  "$ip"
   ui_kv "Port"       "$(uc_port) (udp)" "$CYAN"
   ui_kv "Obfs"       "$UC_OBFS" "$CYAN"
   # The list holds every customer's SSH password: show only the manual ones.
@@ -334,7 +337,7 @@ uc_show() {
   ui_kv "Manual"     "$(uc_extra_list | sed 's/^$/(kosong)/')" "$CYAN"
   ui_rule
   echo -e " ${WHITE}Isikan di aplikasi (ziVPN Tunnel / SSH UDP):${NC}"
-  echo -e "  ${GREEN}Host $(get_ip)   Port $(uc_port)   Obfs ${UC_OBFS}   Pass <password SSH>${NC}"
+  echo -e "  ${GREEN}Host ${ip}   Port $(uc_port)   Obfs ${UC_OBFS}   Pass <password SSH>${NC}"
   ui_foot
   ui_back
 }
@@ -354,7 +357,7 @@ uc_control() {
     ui_rule
     ui_opt 0 "Kembali"
     ui_foot
-    read -rp " Select action : " a
+    read -rp " Select action : " a || return
     case "$a" in
       1) if systemctl start zivpn; then ok "Started."; else err "Failed."; fi; sleep 1 ;;
       2) if systemctl stop zivpn; then ok "Stopped."; else err "Failed."; fi; sleep 1 ;;

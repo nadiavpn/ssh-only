@@ -54,12 +54,22 @@ clean_tmp() {
   # Skip systemd-private-*: running services (OpenVPN, logind, rsyslog) keep
   # their private /tmp there, and systemd-tmpfiles leaves them alone too.
   local d
+  # Old files only, then directories left empty: a directory's own time
+  # does not change while files inside it are rewritten (tmux sockets, a
+  # running program's work dir), so removing it whole by that time could
+  # pull it from under a live program.
+  # (-delete turns on -depth, which disables -prune: hence -path, whose *
+  # also matches the "/" of everything inside systemd-private-*.)
   for d in /tmp /var/tmp; do
-    find "$d" -mindepth 1 -name 'systemd-private-*' -prune \
-      -o -mtime +"${TMP_AGE_DAYS}" -exec rm -rf {} + 2>/dev/null
+    find "$d" -mindepth 1 ! -path "${d}/systemd-private-*" \
+      -type f -mtime +"${TMP_AGE_DAYS}" -delete 2>/dev/null
+    find "$d" -mindepth 1 ! -path "${d}/systemd-private-*" \
+      -type d -empty -mtime +"${TMP_AGE_DAYS}" -delete 2>/dev/null
   done
-  # drop our own scratch dirs if stale
-  rm -rf /root/.backup_work /root/.restore_work 2>/dev/null
+  # Our own work dirs (with plain copies of the database) that a killed
+  # backup or restore left behind; a running one is never 6 hours old.
+  find /root -maxdepth 1 -type d \( -name '.backup_work*' -o -name '.restore_work*' \) \
+    -mmin +360 -exec rm -rf {} + 2>/dev/null
   ok "temporary files cleaned."
 }
 

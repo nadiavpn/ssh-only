@@ -189,6 +189,15 @@ resolve() {
   RIP="?"
 }
 
+# Cloudflare's edge addresses (WS through the CDN) count as one address:
+# one customer reaches HAProxy from many of them. Cached per address.
+declare -A CDNC
+cdn_addr() {
+  [[ -n "${CDNC[$1]:-}" ]] \
+    || CDNC[$1]=$(awk -v cdn4="$AS_CDN4" -v cdn6="$AS_CDN6" -v a="$1" "${AS_CDN_AWK}"'BEGIN { print is_cdn(a) }')
+  [[ "${CDNC[$1]}" == 1 ]]
+}
+
 # Ports Dropbear and OpenSSH listen on: their other sockets are the
 # customers' own forwarded connections, not sessions.
 declare -A LPORT
@@ -212,6 +221,7 @@ while read -r local peer proc pids; do
   done
   [[ -n "$u" && -n "${LIMIT[$u]:-}" ]] || continue
   resolve "$k" "${local##*:}"
+  [[ "$RIP" != "?" ]] && cdn_addr "$RIP" && RIP="cdn"
   if [[ "$RIP" == "?" ]]; then
     UNKNOWN[$u]=1
   else

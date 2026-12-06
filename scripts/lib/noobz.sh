@@ -72,7 +72,9 @@ nz_port_tcp() { local p; p=$(nz_setting PORT_TCP); echo "${p:-$NZ_DEFAULT_TCP}";
 nz_port_ssl() { local p; p=$(nz_setting PORT_SSL); echo "${p:-$NZ_DEFAULT_SSL}"; }
 
 # The CLI talks to the running server over ${NZ_DIR}/db.socket.
-nz_cli() { "$NZ_BIN" -j "$@"; }
+# Bounded: xp-noobz calls it under the account lock, and a NoobzVPN that
+# stopped answering would otherwise hold that lock (and every expiry) forever.
+nz_cli() { timeout 60 "$NZ_BIN" -j "$@"; }
 
 # NoobzVPN tells "Bob" and "bob" apart, but customers would not: keep the
 # names unique ignoring case, as for Xray.
@@ -144,7 +146,15 @@ _nz_sync() {
     [[ -n "$u" ]] || continue
     case "$act" in
       add|edit)
-        nz_valid_username "$u" && valid_password "$p" && [[ "$b$d" =~ ^[0-9]+$ ]] || { rc=1; continue; }
+        # A row NoobzVPN can never take (restored from elsewhere, or a
+        # password starting with "-", which its CLI reads as an option) is
+        # skipped, not failed: otherwise every create and delete after it
+        # would be rolled back as "NoobzVPN did not take it".
+        if ! nz_valid_username "$u" || ! valid_password "$p" || [[ "$p" == -* ]] \
+           || ! [[ "$b$d" =~ ^[0-9]+$ ]]; then
+          echo "nz_sync: skipped ${u}: its name or password is not one NoobzVPN accepts" >&2
+          continue
+        fi
         nz_cli "$act" "$u" -p "$p" -e 0 -b "$b" -d "$d" >/dev/null 2>&1 \
           || { echo "nz_sync: NoobzVPN refused to ${act} ${u}" >&2; rc=1; } ;;
       block)

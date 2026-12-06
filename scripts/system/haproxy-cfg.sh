@@ -22,13 +22,22 @@ require_root
 CFG="${HAPROXY_CFG:-/etc/haproxy/haproxy.cfg}"
 PEM="/etc/haproxy/haproxy.pem"
 # The master CLI the Debian/Ubuntu unit opens (-S): its "reload" waits for
-# the new workers and answers Success=1 or Success=0.
+# the new workers and answers Success=1 or Success=0 (HAProxy 2.7+).
 MASTER_SOCK="${HAPROXY_MASTER_SOCK:-/run/haproxy-master.sock}"
 mode="${1:-}"
 
 # Keep the connection limit the installer chose for this server's RAM.
 maxconn=$(awk '/^global/{g=1; next} /^[^[:space:]]/{g=0} g && $1=="maxconn"{print $2; exit}' "$CFG" 2>/dev/null)
 [[ "$maxconn" =~ ^[0-9]+$ ]] || maxconn="${HA_MAXCONN:-8192}"
+
+# HAProxy's version as MAJOR*100+MINOR (300 = 3.0); 0 when it cannot be
+# told. Debian 11/12 and Ubuntu 22.04 ship 2.2-2.6.
+ha_ver=$(haproxy -v 2>/dev/null | sed -nE '1s/.* version ([0-9]+)\.([0-9]+).*/\1 \2/p' | awk '{print $1 * 100 + $2}')
+[[ "$ha_ver" =~ ^[0-9]+$ ]] || ha_ver=0
+# The frontend-only keyword exists from 2.8; older versions refuse the whole
+# config over it, and know only the one for both sides.
+if (( ha_ver >= 208 )); then H2_WINDOW="tune.h2.fe.initial-window-size 1048576"
+else H2_WINDOW="tune.h2.initial-window-size 1048576"; fi
 
 XRAY_ON=0
 if xr_installed && xr_reality_valid; then XRAY_ON=1; fi
@@ -96,7 +105,7 @@ global
     tune.ssl.default-dh-param 2048
     # HTTP/2 (gRPC, XHTTP): a 1 MB receive window per stream instead of 64 KB.
     # Upload speed is window / round trip: at 100 ms, 4.6 Mbit/s became 28.
-    tune.h2.fe.initial-window-size 1048576
+    ${H2_WINDOW}
 
 defaults
     log global
@@ -440,7 +449,8 @@ ports_free() {
 # putting the old file back, whose ports are not checked.
 ha_reload() {
   local out p
-  if [[ -S "$MASTER_SOCK" ]] && command -v socat >/dev/null 2>&1; then
+  # The master CLI answers "Success=" to reload from HAProxy 2.7 on.
+  if (( ha_ver >= 207 )) && [[ -S "$MASTER_SOCK" ]] && command -v socat >/dev/null 2>&1; then
     out=$(echo reload | socat -t 120 stdio "unix-connect:${MASTER_SOCK}" 2>&1)
     grep -q '^Success=1' <<<"$out" && return 0
     grep -E 'ALERT' <<<"$out" | head -3 | sed 's/^/    /' >&2

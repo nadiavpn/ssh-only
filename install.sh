@@ -814,6 +814,8 @@ asset_sha256() {
     ssh-ws-v1.3.1-linux-amd64.tar.gz) echo "df261d8b3f558292e9d3138c5ac9bc7b981921cfaf7084313e5128660fd63dda" ;;
     ssh-ws-v1.3.1-linux-arm64.tar.gz) echo "b34e872b996ea91b30ee995ff2ee2fce847c6c2e159c68b2f0fdc5ba257aa9ec" ;;
     ssh-ws-v1.3.1-linux-armv7.tar.gz) echo "14563ab24c7a657e1de6a8d5ff5d04b4ac7a516c6252341763542205fc8f6cf0" ;;
+    # nadiavpn/sshws commit 85f8f0f: the wild-HTTP engine (pure C), amd64
+    ssh-ws-wild-amd64)        echo "04ee290e8b00c3e1f6e9c048879152df963158f26cf29377384a0ae1a43ebfaf" ;;
     *) return 1 ;;
   esac
 }
@@ -872,13 +874,13 @@ dropbear_install_logic() {
   dropbear_localoptions
   if ! { ./configure --prefix=/usr --sysconfdir=/etc/dropbear >/dev/null 2>&1 &&
          make -j"$(nproc)" >/dev/null 2>&1 && make install >/dev/null 2>&1; }; then
-    cd .. && rm -fr dropbear*
+    cd .. && rm -fr "dropbear-${DROPBEAR_VERSION}" "dropbear-${DROPBEAR_VERSION}.tar.bz2"
     print_error "Dropbear ${DROPBEAR_VERSION} did not build; see build-essential and zlib1g-dev."
     print_warn "The running Dropbear (if any) was left untouched."
     return 1
   fi
   cd ..
-  rm -fr dropbear*
+  rm -fr "dropbear-${DROPBEAR_VERSION}" "dropbear-${DROPBEAR_VERSION}.tar.bz2"
 
   cat >/etc/systemd/system/dropbear.service <<'EOF'
 [Unit]
@@ -887,7 +889,7 @@ After=network.target rsyslog.service
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dropbear -g -k -F -R -B -p 109 -p 143 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
+ExecStart=/usr/sbin/dropbear -g -k -F -R -p 109 -p 143 -p 90 -b /etc/issue.net -r /etc/dropbear/dropbear_rsa_host_key -W 65536
 Restart=always
 
 [Install]
@@ -959,10 +961,36 @@ else
   dropbear_install_logic
 fi
 cd /root || exit 1
-rm -fr dropbear*
+# What older installers left in /root (they built there); nothing else of
+# the admin's that happens to start with "dropbear".
+rm -fr "/root/dropbear-${DROPBEAR_VERSION}" "/root/dropbear-${DROPBEAR_VERSION}.tar.bz2"
 
 # Install SSH-over-WebSocket proxy: GO-TUNNEL PRO
 SSHWS_VERSION="v1.3.1"
+# The unit for either engine (Go or wild-HTTP C): same flags. Written by
+# both install paths, so the C engine is never left without one when the Go
+# download failed.
+sshws_write_unit() {
+  cat >/etc/systemd/system/ssh-ws.service <<'EOF'
+[Unit]
+Description=SSH WebSocket Proxy
+After=network.target dropbear.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/ssh-ws -b 0.0.0.0 -p 8888 -t 127.0.0.1:109 -logs /var/log/ssh-ws.log --auth-log /var/log/auth.log --api-port 8081
+Restart=always
+RestartSec=5
+LimitNOFILE=1000000
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+}
+
 sshws_install_logic() {
   print_info "Installing SSH-WebSocket proxy (GO-TUNNEL PRO ${SSHWS_VERSION})..."
 
@@ -1014,25 +1042,7 @@ sshws_install_logic() {
   install -m 0755 "$bin" /usr/local/bin/ssh-ws
   rm -rf "$tmp"
 
-  cat >/etc/systemd/system/ssh-ws.service <<'EOF'
-[Unit]
-Description=GO-TUNNEL PRO SSH WebSocket Proxy
-After=network.target dropbear.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=root
-ExecStart=/usr/local/bin/ssh-ws -b 0.0.0.0 -p 8888 -t 127.0.0.1:109 -logs /var/log/ssh-ws.log --auth-log /var/log/auth.log --api-port 8081
-Restart=always
-RestartSec=5
-LimitNOFILE=1000000
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-  systemctl daemon-reload
+  sshws_write_unit
   systemctl enable ssh-ws --now >/dev/null 2>&1
   ensure_enabled ssh-ws
   sleep 2
@@ -1069,6 +1079,10 @@ wildhttp_install_logic() {
     return 0
   fi
   if [[ -x /usr/local/bin/ssh-ws ]] && strings /usr/local/bin/ssh-ws 2>/dev/null | grep -q "Pure C"; then
+    # Installed, but maybe not running: no unit (the Go step failed) or
+    # stopped.
+    [[ -f /etc/systemd/system/ssh-ws.service ]] || sshws_write_unit
+    systemctl is-active --quiet ssh-ws 2>/dev/null || systemctl enable ssh-ws --now >/dev/null 2>&1
     print_success "Wild-HTTP engine already installed."
     return 0
   fi
@@ -1077,12 +1091,13 @@ wildhttp_install_logic() {
   apt-get install -y libidn2-0 >/dev/null 2>&1
 
   local tmp; tmp=$(mktemp)
-  if ! curl -fsSL "https://raw.githubusercontent.com/nadiavpn/sshws/main/bin/amd64/ssh-ws" -o "$tmp"; then
+  # A fixed commit and its checksum: it runs as root and faces the internet.
+  if ! curl -fsSL --proto '=https' "https://raw.githubusercontent.com/nadiavpn/sshws/85f8f0f720259786fdb9950c66af879fe1c3ab04/bin/amd64/ssh-ws" -o "$tmp"; then
     print_warn "Could not download the wild-HTTP engine; keeping the stock one."
     rm -f "$tmp"; return 0
   fi
-  if [[ "$(head -c 4 "$tmp" | od -An -c | tr -d ' \n')" != "177ELF" ]]; then
-    print_warn "Downloaded file is not a Linux binary; keeping the stock engine."
+  if ! asset_ok "$tmp" ssh-ws-wild-amd64; then
+    print_warn "The wild-HTTP engine download does not match its checksum; keeping the stock engine."
     rm -f "$tmp"; return 0
   fi
 
@@ -1093,6 +1108,8 @@ wildhttp_install_logic() {
   install -m 0755 "$tmp" /usr/local/bin/ssh-ws.wild
   rm -f "$tmp"
 
+  [[ -f /etc/systemd/system/ssh-ws.service ]] || sshws_write_unit
+  systemctl enable ssh-ws >/dev/null 2>&1
   systemctl restart ssh-ws >/dev/null 2>&1
   sleep 2
   if systemctl is-active --quiet ssh-ws 2>/dev/null; then
@@ -2122,8 +2139,10 @@ squid_install_logic() {
   apt-get install -y squid >/dev/null 2>&1
   [[ -f /etc/squid/squid.conf ]] && cp -f /etc/squid/squid.conf /etc/squid/squid.conf.bak-nadia 2>/dev/null
 
-  # Listen on 3128, keeping the rest of the default file intact.
-  if /usr/local/sbin/squid-rules open; then
+  # Listen on 3128, keeping the rest of the default file intact. No mode
+  # given: a login mode set in Security Hardening survives a re-install
+  # (a fresh Squid has none, so it starts open).
+  if /usr/local/sbin/squid-rules; then
     systemctl enable squid >/dev/null 2>&1
     systemctl restart squid >/dev/null 2>&1
     ensure_enabled squid
@@ -2143,6 +2162,10 @@ if systemctl is-active squid &>/dev/null; then
 else
   squid_install_logic
 fi
+
+# The website API's server code lives inside api-setup: a re-install from a
+# newer checkout writes the new one (nothing happens when it is not installed).
+[[ -x /usr/local/sbin/api-setup ]] && /usr/local/sbin/api-setup refresh >/dev/null 2>&1
 
 # --- net-guard: keep the API (8081) and UDPGW (7100, 7200, 7300) local ---
 # The ssh-ws engine binds both on every interface. The API needs no key and

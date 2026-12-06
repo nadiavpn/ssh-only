@@ -16,7 +16,9 @@
 [[ -f /usr/local/sbin/lib/common.sh ]] && . /usr/local/sbin/lib/common.sh
 require_root
 
-WH_URL="https://raw.githubusercontent.com/nadiavpn/sshws/main/bin/amd64/ssh-ws"
+# A fixed commit, checked against asset_sha256 (lib/common.sh): the engine
+# runs as root and faces the internet.
+WH_URL="https://raw.githubusercontent.com/nadiavpn/sshws/85f8f0f720259786fdb9950c66af879fe1c3ab04/bin/amd64/ssh-ws"
 WH_BIN="/usr/local/bin/ssh-ws"
 WH_LOCAL="/usr/local/bin/ssh-ws.wild"   # last good copy, used before downloading
 WH_UNIT="/etc/systemd/system/ssh-ws.service"
@@ -118,6 +120,9 @@ wh_repair() {
     fi
     if ! wh_is_c "$tmp"; then
       err "File yang diunduh bukan mesin WS C. Tidak ada yang diubah."; rm -f "$tmp"; ui_back; return 1
+    fi
+    if ! asset_ok "$tmp" ssh-ws-wild-amd64; then
+      err "Checksum file yang diunduh tidak cocok. Tidak ada yang diubah."; rm -f "$tmp"; ui_back; return 1
     fi
   fi
 

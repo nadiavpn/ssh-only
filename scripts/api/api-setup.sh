@@ -81,22 +81,38 @@ except ValueError:
 print(n.network_address if n.prefixlen == n.max_prefixlen else n)' "$1"
 }
 allow_list() { grep -vE '^[[:space:]]*(#|$)' "${API_CONF}/allow" 2>/dev/null; }
-# Succeeds when the network holds 127.0.0.1 or an address of this server.
+# Exit 0: the network holds 127.0.0.1 or an address of this server;
+# 2: it is nothing but such addresses (loopback, or this server alone);
+# 1: neither. Words that are not addresses (get_ip can fail) are skipped.
 net_is_local() {
   # shellcheck disable=SC2046
   python3 -I -c '
 import ipaddress, sys
 n = ipaddress.ip_network(sys.argv[1], strict=False)
-sys.exit(0 if any(ipaddress.ip_address(a) in n for a in sys.argv[2:]
-                  if ipaddress.ip_address(a).version == n.version) else 1)' \
+local = []
+for a in sys.argv[2:]:
+    try:
+        local.append(ipaddress.ip_address(a))
+    except ValueError:
+        pass
+if n.network_address.is_loopback or (n.num_addresses == 1 and n.network_address in local):
+    sys.exit(2)
+sys.exit(0 if any(a.version == n.version and a in n for a in local) else 1)' \
     "$1" 127.0.0.1 ::1 $(hostname -I 2>/dev/null) $(get_ip) 2>/dev/null
 }
 allow_add() {
-  local n; n=$(norm_net "$1") || { err "Not an IP address or network: $1"; return 1; }
+  local n rc; n=$(norm_net "$1") || { err "Not an IP address or network: $1"; return 1; }
   if allow_list | grep -qxF -- "$n"; then warn "${n} is already allowed."; return 0; fi
+  net_is_local "$n"; rc=$?
+  # A hand edit may have left the last line without its newline.
+  [[ -s "${API_CONF}/allow" && -n "$(tail -c1 "${API_CONF}/allow")" ]] && echo >>"${API_CONF}/allow"
   printf '%s\n' "$n" >>"${API_CONF}/allow" || return 1
   ok "Allowed: ${n}"
-  if net_is_local "$n"; then
+  if (( rc == 2 )); then
+    warn "${n} is this server itself: customers' tunnels come from it, so for"
+    warn "them only the token protects the API. Add it only if your website runs"
+    warn "on this server; otherwise add the website server's IP instead."
+  elif (( rc == 0 )); then
     warn "${n} includes this server itself. Customers' SSH tunnels come from this"
     warn "server's addresses, so for them only the token protects the API."
   fi
@@ -1107,6 +1123,11 @@ def ip_allowed(ip):
         a = ipaddress.ip_address(ip)
     except ValueError:
         return False
+    # Customers' tunnels (SSH, SlowDNS, ZiVPN) reach HAProxy from loopback:
+    # never let that pass, even under a 0.0.0.0/0 entry.
+    mapped = getattr(a, "ipv4_mapped", None)  # IPv6 only
+    if a.is_loopback or (mapped is not None and mapped.is_loopback):
+        return False
     return any(a.version == n.version and a in n for n in ALLOW.get())
 
 
@@ -1238,6 +1259,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     size = int(line.split(b";")[0].strip(), 16)
                 except ValueError:
+                    raise ApiError(400, "bad chunked body")
+                if size < 0:
                     raise ApiError(400, "bad chunked body")
                 if size == 0:
                     self.rfile.readline(1024)

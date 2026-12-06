@@ -34,8 +34,10 @@ for user in "${due[@]}"; do
                         AND status IN ('active','suspended') AND expired_at < ${now};
                       SELECT changes();")
   if [[ "$claimed" != "1" ]]; then acc_unlock; continue; fi
-  # Kick only this customer. Restarting Dropbear here dropped every WS/SSL
-  # customer each time any single account expired.
+  # Password locked first, so a reconnect between the kick and userdel
+  # fails. Kick only this customer: restarting Dropbear here dropped every
+  # WS/SSL customer each time any single account expired.
+  acc_is_customer_user "$user" && usermod -L "$user" >/dev/null 2>&1
   acc_ssh_kick "$user"
   acc_is_customer_user "$user" && userdel --force "$user" >/dev/null 2>&1
   db_audit "expire" "ssh" "$user" ""

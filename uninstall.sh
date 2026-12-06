@@ -301,5 +301,10 @@ echo ""
 
 INSTALLED_CMD="/usr/local/sbin/uninstall"
 [[ -f "$INSTALLED_CMD" ]] && rm -f "$INSTALLED_CMD" 2>/dev/null
-rm -f -- "$0" 2>/dev/null
+# Not a file of a git checkout (./uninstall.sh run from the repo): deleting
+# it there left the checkout dirty, and menu-update refuses a dirty one.
+self=$(readlink -f -- "$0" 2>/dev/null)
+if [[ -n "$self" && -f "$self" ]] && ! git -C "$(dirname "$self")" rev-parse --git-dir >/dev/null 2>&1; then
+  rm -f -- "$self" 2>/dev/null
+fi
 exit 0

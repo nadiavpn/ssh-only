@@ -96,8 +96,13 @@ _wg_free_ip() {
 }
 
 # SQL statements as one transaction: -bail stops at the first error, and the
-# open transaction is rolled back, so nothing half done is kept.
-_wg_tx() { sqlite3 -bail -cmd ".timeout ${AS_SQLITE_TIMEOUT}" "$AS_DB" "BEGIN IMMEDIATE; $1 COMMIT;" >/dev/null; }
+# open transaction is rolled back, so nothing half done is kept. On stdin,
+# not as an argument: keys stay out of /proc, and a usage batch for many
+# peers would pass the 128 KiB limit on one argument.
+_wg_tx() {
+  printf 'BEGIN IMMEDIATE;\n%s\nCOMMIT;\n' "$1" \
+    | sqlite3 -bail -cmd ".timeout ${AS_SQLITE_TIMEOUT}" "$AS_DB" >/dev/null
+}
 
 # ---- SYNC ----
 # Bulk callers set WG_DEFER_SYNC=1 and sync once at the end.
